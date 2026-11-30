@@ -1,0 +1,27 @@
+# Dependencies & build artifacts
+node_modules/
+out/
+dist/
+*.tsbuildinfo
+
+# Internal product definitions, specs & local scratch demos (excluded from GitHub release)
+docs/
+demo/
+
+# Sensitive configs, credentials & local environment preferences
+.env
+.env.*
+.npmrc
+nexterm-config.json
+nexterm-secrets.json
+*.key
+*.pem
+*.ppk
+
+# Raw unorganized screenshots (curated copies live in assets/screenshots/)
+Snipaste_*.png
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log

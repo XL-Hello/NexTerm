@@ -1,0 +1,288 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   NexTerm — Style B: Windows 11 Native Fluent Design Tokens
+   Follows system theme by default; supports manual override via [data-theme]
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces (Light Mode - Fluent Mica) */
+  --surface-base: #f3f3f3;
+  --surface-sidebar: #eeeeee;
+  --surface-card: #ffffff;
+  --surface-card-hover: #fbfbfb;
+  --surface-subtle: #f0f0f0;
+  --surface-console: #fafafa;
+  --surface-overlay: rgba(0, 0, 0, 0.28);
+
+  /* Borders / Strokes */
+  --stroke-default: #e5e5e5;
+  --stroke-strong: #d1d1d1;
+
+  /* Foreground / Text */
+  --fg-primary: #1a1a1a;
+  --fg-secondary: #5f5f5f;
+  --fg-muted: #8a8a8a;
+
+  /* Brand Accent (Windows 11 Accent Blue) */
+  --accent-primary: #0067c0;
+  --accent-hover: #005a9e;
+  --accent-active: #004e8c;
+  --accent-fg: #ffffff;
+  --accent-soft: #ebf3fc;
+
+  /* Semantic Status */
+  --status-success-fg: #0f7b0f;
+  --status-success-bg: #dff6dd;
+  --status-success-border: #b7e4b4;
+
+  --status-warning-fg: #9d5d00;
+  --status-warning-bg: #fff4ce;
+  --status-warning-border: #f2d57e;
+
+  --status-danger-fg: #c42b1c;
+  --status-danger-bg: #fde7e9;
+  --status-danger-border: #f5b7bc;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-dialog: 0 16px 40px rgba(0, 0, 0, 0.18);
+
+  /* Typography */
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+
+  /* Motion */
+  --ease-fluent: cubic-bezier(0.1, 0.9, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --surface-base: #202020;
+    --surface-sidebar: #1c1c1c;
+    --surface-card: #2b2b2b;
+    --surface-card-hover: #323232;
+    --surface-subtle: #353535;
+    --surface-console: #171717;
+    --surface-overlay: rgba(0, 0, 0, 0.56);
+
+    --stroke-default: #383838;
+    --stroke-strong: #4a4a4a;
+
+    --fg-primary: #f3f3f3;
+    --fg-secondary: #a6a6a6;
+    --fg-muted: #7a7a7a;
+
+    --accent-primary: #60cdff;
+    --accent-hover: #4cc2ff;
+    --accent-active: #38b6ff;
+    --accent-fg: #000000;
+    --accent-soft: rgba(96, 205, 255, 0.12);
+
+    --status-success-fg: #6ccb5f;
+    --status-success-bg: rgba(108, 203, 95, 0.14);
+    --status-success-border: rgba(108, 203, 95, 0.32);
+
+    --status-warning-fg: #fce100;
+    --status-warning-bg: rgba(252, 225, 0, 0.13);
+    --status-warning-border: rgba(252, 225, 0, 0.28);
+
+    --status-danger-fg: #ff99a4;
+    --status-danger-bg: rgba(255, 153, 164, 0.14);
+    --status-danger-border: rgba(255, 153, 164, 0.32);
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --surface-base: #202020;
+  --surface-sidebar: #1c1c1c;
+  --surface-card: #2b2b2b;
+  --surface-card-hover: #323232;
+  --surface-subtle: #353535;
+  --surface-console: #171717;
+  --surface-overlay: rgba(0, 0, 0, 0.56);
+
+  --stroke-default: #383838;
+  --stroke-strong: #4a4a4a;
+
+  --fg-primary: #f3f3f3;
+  --fg-secondary: #a6a6a6;
+  --fg-muted: #7a7a7a;
+
+  --accent-primary: #60cdff;
+  --accent-hover: #4cc2ff;
+  --accent-active: #38b6ff;
+  --accent-fg: #000000;
+  --accent-soft: rgba(96, 205, 255, 0.12);
+
+  --status-success-fg: #6ccb5f;
+  --status-success-bg: rgba(108, 203, 95, 0.14);
+  --status-success-border: rgba(108, 203, 95, 0.32);
+
+  --status-warning-fg: #fce100;
+  --status-warning-bg: rgba(252, 225, 0, 0.13);
+  --status-warning-border: rgba(252, 225, 0, 0.28);
+
+  --status-danger-fg: #ff99a4;
+  --status-danger-bg: rgba(255, 153, 164, 0.14);
+  --status-danger-border: rgba(255, 153, 164, 0.32);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Tailwind v4 semantic token bindings */
+@theme inline {
+  --color-surface-base: var(--surface-base);
+  --color-surface-sidebar: var(--surface-sidebar);
+  --color-surface-card: var(--surface-card);
+  --color-surface-card-hover: var(--surface-card-hover);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-surface-console: var(--surface-console);
+
+  --color-stroke-default: var(--stroke-default);
+  --color-stroke-strong: var(--stroke-strong);
+
+  --color-fg-primary: var(--fg-primary);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-muted: var(--fg-muted);
+
+  --color-accent: var(--accent-primary);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-active: var(--accent-active);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+
+  --color-status-success-fg: var(--status-success-fg);
+  --color-status-success-bg: var(--status-success-bg);
+  --color-status-success-border: var(--status-success-border);
+
+  --color-status-warning-fg: var(--status-warning-fg);
+  --color-status-warning-bg: var(--status-warning-bg);
+  --color-status-warning-border: var(--status-warning-border);
+
+  --color-status-danger-fg: var(--status-danger-fg);
+  --color-status-danger-bg: var(--status-danger-bg);
+  --color-status-danger-border: var(--status-danger-border);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+/* Base document styling */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--surface-base);
+  color: var(--fg-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea,
+code,
+pre,
+.selectable {
+  user-select: text;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Fluent focus ring */
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+/* Slim Fluent-style scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--stroke-strong);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--fg-muted);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+/* Fluent elevation & overlay helpers */
+.shadow-fluent-card {
+  box-shadow: var(--shadow-card);
+}
+
+.shadow-fluent-dialog {
+  box-shadow: var(--shadow-dialog);
+}
+
+.bg-surface-overlay {
+  background-color: var(--surface-overlay);
+}
+
+/* Subtle pulse for connecting / continuous-sync status dots */
+@keyframes fluent-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.animate-fluent-pulse {
+  animation: fluent-pulse 1.6s var(--ease-fluent) infinite;
+}
+
+/* Ensure xterm viewport fills container cleanly */
+.xterm-container .xterm {
+  height: 100%;
+  padding: 6px 8px;
+}
+
+.xterm-container .xterm-viewport {
+  overflow-y: auto !important;
+}
+
+/* Integrated Electron frameless titlebar drag regions (FR-06) */
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
