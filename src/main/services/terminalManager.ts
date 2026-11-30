@@ -6,7 +6,8 @@ import * as os from 'os'
 import { spawn as spawnPty } from '@lydell/node-pty'
 import type { Client as SshClient, ClientChannel } from 'ssh2'
 import { extractCwdFromTerminalOutput, resolveTerminalSourceKind } from '@shared/terminalCwd'
-import type { CreateTerminalTabInput, TerminalSourceKind, TerminalTabInfo } from '@shared/types'
+import type { AdbDevice, CreateTerminalTabInput, TerminalSourceKind, TerminalTabInfo } from '@shared/types'
+import { quoteAndroidPath, type AdbService } from './adbService'
 import type { BuiltinEnvService } from './builtinEnvService'
 import type { ConfigStore } from './configStore'
 import type { SshSessionManager } from './sshSessionManager'
@@ -45,6 +46,7 @@ interface ManagedTerminal {
   rows: number
   closing: boolean
   hasUserInput: boolean
+  reconnecting?: boolean
 }
 
 function escapeSingleQuotedPosix(input: string): string {
@@ -104,6 +106,7 @@ function getFallbackLocalExecutable(envId: string): string {
 }
 
 function getDefaultTabTitle(serverId: string, sourceKind: TerminalSourceKind): string {
+  if (sourceKind === 'adb') return serverId.slice(4)
   if (sourceKind === 'wsl') {
     const distro = serverId.slice('builtin:wsl:'.length).trim()
     return distro || 'WSL'
@@ -136,13 +139,18 @@ export class TerminalManager extends EventEmitter {
     configStore: ConfigStore,
     sshManager: SshSessionManager,
     builtinEnvService?: BuiltinEnvService,
-    ptySpawner?: PtySpawner
+    ptySpawner?: PtySpawner,
+    private readonly adbService?: AdbService
   ) {
     super()
     this.configStore = configStore
     this.sshManager = sshManager
     this.builtinEnvService = builtinEnvService
     this.ptySpawner = ptySpawner ?? defaultPtySpawner
+    adbService?.on('reset', () => this.interruptAdbTabs(() => false))
+    adbService?.on('devices', (devices: AdbDevice[]) => {
+      this.interruptAdbTabs((serial) => devices.some((device) => device.serial === serial && device.state === 'device'))
+    })
 
     this.sshManager.on('interrupted', (serverId: string) => {
       this.handleServerInterrupted(serverId)
@@ -354,6 +362,73 @@ export class TerminalManager extends EventEmitter {
     }
   }
 
+  private async openAdbForTab(tab: ManagedTerminal): Promise<void> {
+    if (!this.adbService) throw new Error('ADB is unavailable')
+    const serial = tab.info.serverId.slice('adb:'.length)
+    const lifetime = this.adbService.getLifetimeSignal()
+    const executable = await this.adbService.requireDevice(serial, lifetime)
+    const requestedPath = tab.info.currentPath || tab.info.remotePath
+    let cwd = requestedPath && requestedPath !== '~' ? requestedPath : undefined
+    if (cwd) {
+      const quoted = quoteAndroidPath(cwd)
+      try {
+        await this.adbService.runOnDevice(serial, ['shell', `test -d ${quoted} && cd -- ${quoted}`], lifetime, 6000)
+      } catch (error) {
+        lifetime.throwIfAborted()
+        this.emitData(tab, `\r\n[ADB: ${cwd}: ${String(error)}. Using the device default directory.]\r\n`)
+        cwd = undefined
+      }
+    }
+    if (tab.closing) throw new Error('The terminal tab was closed')
+    await this.adbService.requireDevice(serial, lifetime)
+    if (tab.closing) throw new Error('The terminal tab was closed')
+
+    const args = ['-s', serial, 'shell', '-tt']
+    if (cwd) {
+      args.push(`cd -- ${quoteAndroidPath(cwd)} || cd /; exec /system/bin/sh -i`)
+    }
+    const pty = this.ptySpawner(executable, args, {
+      name: 'xterm-256color', cols: tab.cols, rows: tab.rows,
+      cwd: os.homedir(), env: process.env, useConpty: true
+    })
+    tab.pty = pty
+    tab.info.sessionId = randomUUID()
+    tab.info.currentPath = cwd
+    tab.info.status = 'running'
+    this.emitTabChanged(tab)
+
+    pty.onData((data) => {
+      if (tab.pty === pty) this.handleOutputChunk(tab, data)
+    })
+    pty.onExit(({ exitCode }) => {
+      if (tab.pty !== pty || tab.closing) return
+      tab.pty = undefined
+      tab.info.status = exitCode === 0 ? 'exited' : 'interrupted'
+      this.emitTabChanged(tab)
+      this.emitData(tab, `\r\n[ADB shell exited with code ${exitCode}]\r\n`)
+      if (exitCode === 0) {
+        const sessionId = tab.info.sessionId
+        void this.adbService?.requireDevice(serial, lifetime).catch(() => {
+          if (tab.closing || tab.info.sessionId !== sessionId || tab.pty) return
+          tab.info.status = 'interrupted'
+          this.emitTabChanged(tab)
+        })
+      }
+    })
+  }
+
+  private interruptAdbTabs(keep: (serial: string) => boolean): void {
+    for (const tab of this.tabs.values()) {
+      if (tab.info.sourceKind !== 'adb' || !tab.pty || keep(tab.info.serverId.slice(4))) continue
+      const pty = tab.pty
+      tab.pty = undefined
+      this.killPty(pty)
+      tab.info.status = 'interrupted'
+      this.emitTabChanged(tab)
+      this.emitData(tab, '\r\n[ADB device disconnected. Reconnect to reopen the shell.]\r\n')
+    }
+  }
+
   private async openShellForTab(tab: ManagedTerminal, client: SshClient): Promise<void> {
     const targetPath = (tab.info.currentPath || tab.info.remotePath)?.trim()
     const shouldCheckPath = Boolean(targetPath && targetPath !== '~')
@@ -377,6 +452,7 @@ export class TerminalManager extends EventEmitter {
           }
 
           tab.stream = stream
+          tab.info.sessionId = randomUUID()
           tab.info.status = 'running'
           if (shouldCheckPath && targetPath && pathExists) {
             tab.info.currentPath = targetPath
@@ -432,6 +508,8 @@ export class TerminalManager extends EventEmitter {
     }
 
     const preset = input.presetId ? this.configStore.getTerminalPreset(input.presetId) : undefined
+    if (sourceKind === 'adb' && !input.serverId.startsWith('adb:')) throw new Error('Invalid ADB target')
+    if (sourceKind === 'adb' && preset && preset.serverId !== input.serverId) throw new Error('Preset belongs to a different device')
     const remotePath = input.remotePath?.trim() || preset?.remotePath?.trim() || undefined
     const title =
       input.title?.trim() || preset?.name?.trim() || getDefaultTabTitle(input.serverId, sourceKind)
@@ -445,7 +523,8 @@ export class TerminalManager extends EventEmitter {
         presetId: preset?.id ?? input.presetId,
         remotePath,
         currentPath: remotePath && remotePath !== '~' ? remotePath : undefined,
-        status: 'running'
+        status: 'running',
+        sessionId: randomUUID()
       },
       cols: input.cols && input.cols > 0 ? Math.floor(input.cols) : 100,
       rows: input.rows && input.rows > 0 ? Math.floor(input.rows) : 30,
@@ -459,6 +538,8 @@ export class TerminalManager extends EventEmitter {
         await this.openLocalPtyForTab(tab)
       } else if (sourceKind === 'wsl') {
         this.openWslPtyForTab(tab)
+      } else if (sourceKind === 'adb') {
+        await this.openAdbForTab(tab)
       } else {
         await this.openShellForTab(tab, client!)
       }
@@ -498,17 +579,32 @@ export class TerminalManager extends EventEmitter {
     })
   }
 
-  write(tabId: string, data: string): void {
+  write(tabId: string, data: string, sessionId?: string): boolean {
     const tab = this.tabs.get(tabId)
-    if (!tab || tab.info.status !== 'running') return
+    if (!tab || tab.info.status !== 'running' || (sessionId && tab.info.sessionId !== sessionId)) return false
     if (tab.pty) {
       tab.hasUserInput = true
       tab.pty.write(data)
-      return
+      return true
     }
     if (tab.stream) {
       tab.stream.write(data)
+      return true
     }
+    return false
+  }
+
+  async writeCommand(tabId: string, data: string, sessionId: string): Promise<boolean> {
+    const tab = this.tabs.get(tabId)
+    if (tab?.info.sourceKind === 'adb') {
+      if (!tab.pty || tab.info.sessionId !== sessionId) return false
+      try {
+        await this.adbService?.requireDevice(tab.info.serverId.slice(4))
+      } catch {
+        return false
+      }
+    }
+    return this.write(tabId, data, sessionId)
   }
 
   resize(tabId: string, cols: number, rows: number): void {
@@ -556,7 +652,19 @@ export class TerminalManager extends EventEmitter {
       throw new Error('未找到指定的终端标签页')
     }
 
+    if (tab.info.sourceKind === 'adb') {
+      if (tab.reconnecting || tab.pty) throw new Error('ADB shell is already open or opening')
+      tab.reconnecting = true
+      try {
+        await this.openAdbForTab(tab)
+        return { ...tab.info }
+      } finally {
+        tab.reconnecting = false
+      }
+    }
+
     if (tab.info.sourceKind === 'local' || tab.info.sourceKind === 'wsl') {
+      tab.info.sessionId = randomUUID()
       if (tab.pty) {
         const oldPty = tab.pty
         tab.pty = undefined

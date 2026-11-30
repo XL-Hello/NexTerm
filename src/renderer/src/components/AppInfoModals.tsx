@@ -13,7 +13,7 @@ import {
   Terminal,
   X
 } from 'lucide-react'
-import type { AppEnvInfo, AppLanguage, ThemeMode } from '@shared/types'
+import type { AdbSettings, AdbStatus, AppEnvInfo, AppLanguage, ThemeMode } from '@shared/types'
 import { useI18n } from '../i18n'
 
 function ModalShell({
@@ -128,7 +128,7 @@ export function AboutModal({
             <div className="flex items-center gap-2">
               <h3 className="text-[16px] font-semibold text-fg-primary">NexTerm Workbench</h3>
               <span className="px-1.5 py-0.5 rounded font-mono-num text-[11px] font-medium bg-accent-soft text-accent border border-stroke-default">
-                v1.0.4
+                {envInfo?.appVersion ? 'v' + envInfo.appVersion : '—'}
               </span>
             </div>
             <p className="text-[12px] text-fg-secondary mt-0.5">{t('about.subtitle')}</p>
@@ -177,15 +177,29 @@ export function SettingsModal({
   theme,
   onSetTheme,
   onOpenConfigDir,
+  adb,
+  onSetAdb,
+  onDetectAdb,
   onClose
 }: {
   open: boolean
   theme: ThemeMode
   onSetTheme: (theme: ThemeMode) => void
   onOpenConfigDir: () => void
+  adb: AdbStatus
+  onSetAdb: (settings: AdbSettings) => Promise<void>
+  onDetectAdb: () => Promise<void>
   onClose: () => void
 }): React.JSX.Element | null {
   const { language, setLanguage, t } = useI18n()
+  const [adbPath, setAdbPath] = useState(adb.manualPath)
+  const [adbBusy, setAdbBusy] = useState(false)
+  useEffect(() => { if (open) setAdbPath(adb.manualPath) }, [open, adb.manualPath])
+
+  const runAdbAction = async (action: () => Promise<void>) => {
+    setAdbBusy(true)
+    try { await action() } finally { setAdbBusy(false) }
+  }
 
   return (
     <ModalShell
@@ -255,6 +269,46 @@ export function SettingsModal({
             })}
           </div>
         </div>
+
+        <fieldset className="rounded-md border border-stroke-default bg-surface-base p-3 space-y-2" disabled={adbBusy}>
+          <label className="flex items-center gap-2 font-medium text-fg-primary">
+            <input type="checkbox" checked={adb.enabled}
+              onChange={(event) => {
+                const enabled = event.target.checked
+                void runAdbAction(() => onSetAdb({ enabled, manualPath: adbPath }))
+              }} />
+            {t('adb.enable')}
+          </label>
+          {adb.enabled && (
+            <>
+              <label className="block text-[12px] text-fg-secondary" htmlFor="adb-executable">{t('adb.path')}</label>
+              <div className="flex gap-2">
+                <input id="adb-executable" value={adbPath} onChange={(event) => setAdbPath(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') void runAdbAction(() => onSetAdb({ enabled: true, manualPath: adbPath }))
+                  }}
+                  className="min-w-0 flex-1 h-8 px-2 rounded-md border border-stroke-strong bg-surface-card text-[12px]" />
+                <button type="button" className="px-2 border rounded border-stroke-strong text-[12px]"
+                  onClick={() => void runAdbAction(async () => {
+                    const path = await window.api.pickLocalPath({ mode: 'file', title: t('adb.path') })
+                    if (path) {
+                      setAdbPath(path)
+                      await onSetAdb({ enabled: true, manualPath: path })
+                    }
+                  })}>{t('common.browse')}</button>
+                <button type="button" className="px-2 border rounded border-stroke-strong text-[12px]"
+                  onClick={() => void runAdbAction(() => onSetAdb({ enabled: true, manualPath: adbPath }))}
+                  disabled={adbPath.trim() === adb.manualPath}>{t('common.save')}</button>
+              </div>
+              <p className="text-[11.5px] text-fg-secondary">{t('adb.pathHelp')}</p>
+              <button type="button" className="text-accent text-[12px]" onClick={() => void runAdbAction(onDetectAdb)}>
+                {t('adb.detect')}
+              </button>
+              {adb.version && <p className="text-[12px]" title={adb.executable}>{t('adb.version')} {adb.version}</p>}
+              {adb.detectionError && <p role="alert" className="text-[12px] text-status-danger-fg">{adb.detectionError}</p>}
+            </>
+          )}
+        </fieldset>
 
         {/* Config Directory */}
         <div className="flex items-center justify-between gap-3 p-3 rounded-md border border-stroke-default bg-surface-base">
@@ -356,8 +410,10 @@ const CHANGELOG_VERSIONS_EN = [
   },
   {
     version: 'v1.0.1',
-    title: 'LAN MAC-to-IP Lookup & Connection Enhancements',
+    title: 'ADB Device Management, Terminals & Transfers',
     highlights: [
+      'Added ADB discovery, device status, per-device terminals and Android Shell quick commands.',
+      'Added one-time copies between local, SSH and ADB endpoints. ADB-to-ADB awaits two-device verification.',
       'Added LAN MAC-to-IP lookup in Server Configuration with ARP cache hit and parallel subnet scan progress.',
       'Improved parallel multi-server online status indicators and disconnect/resume experience.'
     ]
@@ -403,8 +459,10 @@ const CHANGELOG_VERSIONS_ZH = [
   },
   {
     version: 'v1.0.1',
-    title: 'MAC 地址反查 IP 与连接体验优化',
+    title: 'ADB 设备管理、交互终端与文件传输',
     highlights: [
+      '新增 ADB 自动检测、设备状态、按设备选择的交互终端及 Android Shell 快捷命令。',
+      '新增本机、SSH、ADB 之间的单次拷贝。ADB 互传待双设备验收。',
       '服务器配置弹窗新增局域网 MAC 地址反查 IP 能力（支持 ARP 缓存与并发探测进度）。',
       '优化多服务器并行在线状态提示与断连挂起恢复体验。'
     ]
@@ -428,7 +486,12 @@ export function ChangelogModal({
   onClose: () => void
 }): React.JSX.Element | null {
   const { language, t } = useI18n()
-  const versions = language === 'zh-CN' ? CHANGELOG_VERSIONS_ZH : CHANGELOG_VERSIONS_EN
+  const [version, setVersion] = useState('1.0.1')
+  useEffect(() => {
+    if (open) void window.api.getEnvInfo().then((info) => setVersion(info.appVersion)).catch(console.error)
+  }, [open])
+  const history = language === 'zh-CN' ? CHANGELOG_VERSIONS_ZH : CHANGELOG_VERSIONS_EN
+  const versions = history.filter((entry) => entry.version.localeCompare('v' + version, undefined, { numeric: true }) <= 0)
 
   return (
     <ModalShell

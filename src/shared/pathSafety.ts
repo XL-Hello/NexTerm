@@ -1,4 +1,4 @@
-import type { ServerProfile, SyncDirection, SyncItem, SyncMode } from './types'
+import type { ServerProfile, SyncDirection, SyncEndpoint, SyncEndpoints, SyncItem, SyncMode } from './types'
 
 const HIGH_RISK_LINUX_PATHS = new Set([
   '/',
@@ -164,11 +164,30 @@ export function pathsConflict(pathA: string, pathB: string, isWindows: boolean):
   return b.startsWith(aWithSep) || a.startsWith(bWithSep)
 }
 
-export function getDestinationInfo(item: Pick<SyncItem, 'direction' | 'remotePath' | 'localPath'>): {
+export function getSyncEndpoints(item: Pick<SyncItem, 'endpoints' | 'serverId' | 'direction' | 'remotePath' | 'localPath'>): SyncEndpoints {
+  if (item.endpoints) return item.endpoints
+  const local: SyncEndpoint = { kind: 'local', path: item.localPath }
+  const ssh: SyncEndpoint = { kind: 'ssh', path: item.remotePath, deviceId: item.serverId }
+  return item.direction === 'remote-to-local' ? { source: ssh, target: local } : { source: local, target: ssh }
+}
+
+export function sameSyncDevice(a: SyncEndpoint, b: SyncEndpoint): boolean {
+  return a.kind === 'local' ? b.kind === 'local' : b.kind === a.kind && a.deviceId === b.deviceId
+}
+
+export function syncUsesSsh(item: SyncItem, serverId: string): boolean {
+  const { source, target } = getSyncEndpoints(item)
+  return [source, target].some((end) => end.kind === 'ssh' && end.deviceId === serverId)
+}
+
+export function getDestinationInfo(item: Pick<SyncItem, 'endpoints' | 'direction' | 'remotePath' | 'localPath'>): {
   isWindows: boolean
   dstPath: string
   srcPath: string
 } {
+  if (item.endpoints) {
+    return { isWindows: item.endpoints.target.kind === 'local', srcPath: item.endpoints.source.path, dstPath: item.endpoints.target.path }
+  }
   if (item.direction === 'remote-to-local') {
     return { isWindows: true, srcPath: item.remotePath, dstPath: item.localPath }
   }
@@ -181,10 +200,11 @@ export function getServerDisplayName(server: Pick<ServerProfile, 'name' | 'usern
   return `${server.username}@${server.primaryHost}`
 }
 
-export function getSyncItemDisplayName(item: Pick<SyncItem, 'name' | 'remotePath'>): string {
+export function getSyncItemDisplayName(item: Pick<SyncItem, 'name' | 'remotePath' | 'endpoints'>): string {
   const trimmed = item.name?.trim()
   if (trimmed) return trimmed
-  const cleaned = item.remotePath.trim().replace(/\/+$/, '')
+  const sourcePath = item.endpoints?.source.path ?? item.remotePath
+  const cleaned = sourcePath.trim().replace(/\\/g, '/').replace(/\/+$/, '')
   const parts = cleaned.split('/').filter(Boolean)
-  return parts[parts.length - 1] || item.remotePath || '未命名同步项'
+  return parts[parts.length - 1] || sourcePath || '未命名同步项'
 }

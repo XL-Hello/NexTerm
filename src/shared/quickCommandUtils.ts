@@ -1,4 +1,14 @@
-import type { QuickCommandEnvType, QuickCommandScope, QuickCommandsExportFile } from './types'
+import type { QuickCommandEnvType, QuickCommandScope, QuickCommandsExportFile, TerminalSourceKind } from './types'
+
+export function getQuickCommandEnv(value: unknown): QuickCommandEnvType | undefined {
+  if (value === 'all' || value === 'ssh' || value === 'local' || value === 'wsl' || value === 'adb') return value
+  return undefined
+}
+
+export function canRunQuickCommandInAdbContext(environment: QuickCommandEnvType, terminal?: TerminalSourceKind): boolean {
+  if (environment === 'adb') return terminal === 'adb'
+  return terminal !== 'adb' || environment === 'all'
+}
 
 export const DEFAULT_QUICK_COMMAND_GROUP_ID = 'default-global-group'
 export const DEFAULT_QUICK_COMMAND_GROUP_NAME = '默认分组'
@@ -85,11 +95,7 @@ export function validateQuickCommandsExportFile(
     const gObj = g as Record<string, unknown>
     const name = typeof gObj.name === 'string' ? gObj.name.trim() : ''
     const scope: QuickCommandScope = gObj.scope === 'server' ? 'server' : 'global'
-    const rawEnvType = gObj.envType
-    const envType: QuickCommandEnvType =
-      rawEnvType === 'ssh' || rawEnvType === 'local' || rawEnvType === 'wsl'
-        ? rawEnvType
-        : 'all'
+    const envType = getQuickCommandEnv(gObj.envType) ?? 'all'
     if (!name) {
       return { ok: false, error: '导入文件存在空名称的分组' }
     }
@@ -107,7 +113,9 @@ export function validateQuickCommandsExportFile(
       if (!cName || !cCmd.trim()) {
         continue
       }
+      const commandEnv = getQuickCommandEnv(cObj.envType)
       commands.push({
+        ...(commandEnv ? { envType: commandEnv } : {}),
         name: cName,
         command: cCmd,
         confirmBeforeRun: Boolean(cObj.confirmBeforeRun),

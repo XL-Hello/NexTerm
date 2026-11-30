@@ -1,9 +1,14 @@
 import type { TerminalSourceKind } from './types'
 
+export function adbTargetId(serial: string): string {
+  return `adb:${serial}`
+}
+
 /**
  * Resolves the source kind of a terminal tab from its serverId.
  */
 export function resolveTerminalSourceKind(serverId: string): TerminalSourceKind {
+  if (serverId.startsWith('adb:')) return 'adb'
   if (serverId.startsWith('builtin:wsl:')) return 'wsl'
   if (serverId.startsWith('builtin:')) return 'local'
   return 'ssh'
@@ -56,6 +61,7 @@ export function getLineEndingForTerminal(
   sourceKind: TerminalSourceKind,
   serverId: string
 ): '\r' | '\n' {
+  if (sourceKind === 'adb') return '\r'
   if (
     sourceKind === 'local' &&
     (serverId === 'builtin:powershell' ||

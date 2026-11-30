@@ -2,19 +2,25 @@ import { randomUUID } from 'crypto'
 import { EventEmitter } from 'events'
 import * as fs from 'fs'
 import * as path from 'path'
-import type { Client as SshClient, FileEntryWithStats, SFTPWrapper, Stats } from 'ssh2'
+import type { SFTPWrapper } from 'ssh2'
 import type {
+  AdbStatus,
   LogEntry,
   LogLevel,
   SyncItem,
+  SyncEndpoints,
   SyncProgress,
   SyncTaskRuntime
 } from '@shared/types'
 import {
   getSyncItemDisplayName,
+  getSyncEndpoints,
+  sameSyncDevice,
   pathsConflict,
   validateSyncItemSafety
 } from '@shared/pathSafety'
+import type { AdbService } from './adbService'
+import { EndpointTransfer } from './endpointTransfer'
 import type { ConfigStore } from './configStore'
 import type { SshSessionManager } from './sshSessionManager'
 
@@ -28,338 +34,46 @@ interface InternalTaskState {
   timer?: NodeJS.Timeout
   suspending: boolean
   stopping: boolean
+  activeEndpoints?: SyncEndpoints
+  pendingTransfer?: Promise<void>
 }
 
-interface ManifestFile {
-  relativePosixPath: string
-  size: number
-}
-
-interface Manifest {
-  isSingleFile: boolean
-  dirs: string[] // relative posix paths
-  files: ManifestFile[]
-  totalBytes: number
-}
-
-function createAbortError(message = 'SYNC_ABORTED'): Error {
-  const err = new Error(message)
-  err.name = 'AbortError'
-  return err
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && (err.name === 'AbortError' || err.message === 'SYNC_ABORTED')
-}
-
-function openSftp(client: SshClient): Promise<SFTPWrapper> {
-  return new Promise((resolve, reject) => {
-    client.sftp((err, sftp) => {
-      if (err) reject(err)
-      else resolve(sftp)
-    })
-  })
-}
-
-function sftpStat(sftp: SFTPWrapper, remotePath: string): Promise<Stats> {
-  return new Promise((resolve, reject) => {
-    sftp.stat(remotePath, (err, stats) => {
-      if (err) reject(err)
-      else resolve(stats)
-    })
-  })
-}
-
-function sftpReaddir(sftp: SFTPWrapper, remotePath: string): Promise<FileEntryWithStats[]> {
-  return new Promise((resolve, reject) => {
-    sftp.readdir(remotePath, (err, list) => {
-      if (err) reject(err)
-      else resolve(list)
-    })
-  })
-}
-
-function sftpMkdir(sftp: SFTPWrapper, remotePath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    sftp.mkdir(remotePath, (err) => {
-      if (err) reject(err)
-      else resolve()
-    })
-  })
-}
-
-function sftpUnlink(sftp: SFTPWrapper, remotePath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    sftp.unlink(remotePath, (err) => {
-      if (err) reject(err)
-      else resolve()
-    })
-  })
-}
-
-function sftpRmdir(sftp: SFTPWrapper, remotePath: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    sftp.rmdir(remotePath, (err) => {
-      if (err) reject(err)
-      else resolve()
-    })
-  })
-}
-
-async function ensureRemoteDir(sftp: SFTPWrapper, remoteDir: string): Promise<void> {
-  const normalized = path.posix.normalize(remoteDir.replace(/\\/g, '/'))
-  if (!normalized || normalized === '.' || normalized === '/') return
-
-  try {
-    const stat = await sftpStat(sftp, normalized)
-    if (stat.isDirectory()) return
-  } catch {
-    // Does not exist yet; create parent first
-  }
-
-  const parent = path.posix.dirname(normalized)
-  if (parent && parent !== normalized && parent !== '.') {
-    await ensureRemoteDir(sftp, parent)
-  }
-
-  try {
-    await sftpMkdir(sftp, normalized)
-  } catch {
-    // Ignore if created concurrently
-    const stat = await sftpStat(sftp, normalized)
-    if (!stat.isDirectory()) {
-      throw new Error(`无法创建远端目录: ${normalized}`)
-    }
-  }
-}
-
-async function clearRemoteDirContents(
-  sftp: SFTPWrapper,
-  remoteDir: string,
-  signal: AbortSignal
-): Promise<void> {
-  if (signal.aborted) throw createAbortError()
-  let entries: FileEntryWithStats[]
-  try {
-    entries = await sftpReaddir(sftp, remoteDir)
-  } catch {
-    return
-  }
-
-  for (const entry of entries) {
-    if (signal.aborted) throw createAbortError()
-    if (entry.filename === '.' || entry.filename === '..') continue
-    const fullPath = path.posix.join(remoteDir, entry.filename)
-    if (entry.attrs.isDirectory()) {
-      await clearRemoteDirContents(sftp, fullPath, signal)
-      await sftpRmdir(sftp, fullPath)
-    } else {
-      await sftpUnlink(sftp, fullPath)
-    }
-  }
-}
-
-async function clearLocalDirContents(localDir: string, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) throw createAbortError()
-  if (!fs.existsSync(localDir)) return
-  const entries = await fs.promises.readdir(localDir)
-  for (const name of entries) {
-    if (signal.aborted) throw createAbortError()
-    const target = path.join(localDir, name)
-    await fs.promises.rm(target, { recursive: true, force: true })
-  }
-}
-
-async function buildRemoteManifest(
-  sftp: SFTPWrapper,
-  remoteRoot: string,
-  signal: AbortSignal
-): Promise<Manifest> {
-  if (signal.aborted) throw createAbortError()
-  const rootStat = await sftpStat(sftp, remoteRoot)
-  if (!rootStat.isDirectory()) {
-    return {
-      isSingleFile: true,
-      dirs: [],
-      files: [{ relativePosixPath: path.posix.basename(remoteRoot), size: rootStat.size }],
-      totalBytes: rootStat.size
-    }
-  }
-
-  const dirs: string[] = []
-  const files: ManifestFile[] = []
-  let totalBytes = 0
-
-  const walk = async (currentRemote: string, relPrefix: string): Promise<void> => {
-    if (signal.aborted) throw createAbortError()
-    const entries = await sftpReaddir(sftp, currentRemote)
-    for (const entry of entries) {
-      if (signal.aborted) throw createAbortError()
-      if (entry.filename === '.' || entry.filename === '..') continue
-      const fullRemote = path.posix.join(currentRemote, entry.filename)
-      const rel = relPrefix ? `${relPrefix}/${entry.filename}` : entry.filename
-      if (entry.attrs.isDirectory()) {
-        dirs.push(rel)
-        await walk(fullRemote, rel)
-      } else if (entry.attrs.isFile()) {
-        files.push({ relativePosixPath: rel, size: entry.attrs.size })
-        totalBytes += entry.attrs.size
-      }
-    }
-  }
-
-  await walk(remoteRoot, '')
-  return { isSingleFile: false, dirs, files, totalBytes }
-}
-
-async function buildLocalManifest(localRoot: string, signal: AbortSignal): Promise<Manifest> {
-  if (signal.aborted) throw createAbortError()
-  const rootStat = await fs.promises.stat(localRoot)
-  if (!rootStat.isDirectory()) {
-    return {
-      isSingleFile: true,
-      dirs: [],
-      files: [{ relativePosixPath: path.basename(localRoot), size: rootStat.size }],
-      totalBytes: rootStat.size
-    }
-  }
-
-  const dirs: string[] = []
-  const files: ManifestFile[] = []
-  let totalBytes = 0
-
-  const walk = async (currentLocal: string, relPrefix: string): Promise<void> => {
-    if (signal.aborted) throw createAbortError()
-    const entries = await fs.promises.readdir(currentLocal, { withFileTypes: true })
-    for (const entry of entries) {
-      if (signal.aborted) throw createAbortError()
-      const fullLocal = path.join(currentLocal, entry.name)
-      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        dirs.push(rel)
-        await walk(fullLocal, rel)
-      } else if (entry.isFile()) {
-        const st = await fs.promises.stat(fullLocal)
-        files.push({ relativePosixPath: rel, size: st.size })
-        totalBytes += st.size
-      }
-    }
-  }
-
-  await walk(localRoot, '')
-  return { isSingleFile: false, dirs, files, totalBytes }
-}
-
-function downloadFileStream(
-  sftp: SFTPWrapper,
-  remoteFile: string,
-  localFile: string,
-  signal: AbortSignal,
-  onBytes: (delta: number) => void
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(createAbortError())
-      return
-    }
-    const readStream = sftp.createReadStream(remoteFile)
-    const writeStream = fs.createWriteStream(localFile)
-    let settled = false
-
-    const cleanup = (): void => {
-      signal.removeEventListener('abort', onAbort)
-    }
-
-    const fail = (err: Error): void => {
-      if (settled) return
-      settled = true
-      cleanup()
-      readStream.destroy()
-      writeStream.destroy()
-      reject(err)
-    }
-
-    const onAbort = (): void => {
-      fail(createAbortError())
-    }
-
-    signal.addEventListener('abort', onAbort, { once: true })
-    readStream.on('data', (chunk: Buffer | string) => {
-      onBytes(typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length)
-    })
-    readStream.on('error', (err: Error) => fail(err))
-    writeStream.on('error', (err: Error) => fail(err))
-    writeStream.on('finish', () => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve()
-    })
-
-    readStream.pipe(writeStream)
-  })
-}
-
-function uploadFileStream(
-  sftp: SFTPWrapper,
-  localFile: string,
-  remoteFile: string,
-  signal: AbortSignal,
-  onBytes: (delta: number) => void
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(createAbortError())
-      return
-    }
-    const readStream = fs.createReadStream(localFile)
-    const writeStream = sftp.createWriteStream(remoteFile)
-    let settled = false
-
-    const cleanup = (): void => {
-      signal.removeEventListener('abort', onAbort)
-    }
-
-    const fail = (err: Error): void => {
-      if (settled) return
-      settled = true
-      cleanup()
-      readStream.destroy()
-      writeStream.destroy()
-      reject(err)
-    }
-
-    const onAbort = (): void => {
-      fail(createAbortError())
-    }
-
-    signal.addEventListener('abort', onAbort, { once: true })
-    readStream.on('data', (chunk: Buffer | string) => {
-      onBytes(typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length)
-    })
-    readStream.on('error', (err: Error) => fail(err))
-    writeStream.on('error', (err: Error) => fail(err))
-    writeStream.on('close', () => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve()
-    })
-
-    readStream.pipe(writeStream)
-  })
-}
+import {
+  createAbortError,
+  isAbortError,
+  openSftp,
+  sftpStat,
+  ensureRemoteDir,
+  clearRemoteDirContents,
+  clearLocalDirContents,
+  buildRemoteManifest,
+  buildLocalManifest,
+  downloadFileStream,
+  uploadFileStream
+} from './sftpTransfer'
 
 export class SyncEngine extends EventEmitter {
   private readonly configStore: ConfigStore
   private readonly sshManager: SshSessionManager
   private readonly tasks = new Map<string, InternalTaskState>()
   private logs: LogEntry[] = []
+  private readonly endpointTransfer: EndpointTransfer
 
-  constructor(configStore: ConfigStore, sshManager: SshSessionManager) {
+  constructor(configStore: ConfigStore, sshManager: SshSessionManager, adbService?: AdbService) {
     super()
     this.configStore = configStore
     this.sshManager = sshManager
+    this.endpointTransfer = new EndpointTransfer(configStore, sshManager, adbService)
+    adbService?.on('reset', () => this.abortEndpointTransfers('adb', undefined, createAbortError('ADB was disabled or reconfigured')))
+    adbService?.on('devices', (devices: AdbStatus['devices']) => {
+      const online = new Set(devices.filter(({ state }) => state === 'device').map(({ serial }) => serial))
+      for (const state of this.tasks.values()) {
+        const endpoints = state.activeEndpoints
+        if (!endpoints) continue
+        const disconnected = [endpoints.source, endpoints.target].find((end) => end.kind === 'adb' && !online.has(end.deviceId))
+        if (disconnected?.kind === 'adb') state.abortController?.abort(new Error('ADB device disconnected: ' + disconnected.deviceId))
+      }
+    })
 
     this.sshManager.on('interrupted', (serverId: string) => {
       this.handleServerInterrupted(serverId)
@@ -387,6 +101,7 @@ export class SyncEngine extends EventEmitter {
       }
       this.tasks.set(item.id, state)
     }
+    state.runtime.serverId = item.serverId
     return state
   }
 
@@ -475,18 +190,15 @@ export class SyncEngine extends EventEmitter {
       const other = this.configStore.getSyncItem(otherId)
       if (!other) continue
 
-      if (item.direction === 'remote-to-local' && other.direction === 'remote-to-local') {
-        if (pathsConflict(item.localPath, other.localPath, true)) {
-          return `目标路径与活跃任务「${getSyncItemDisplayName(other)}」存在本地路径冲突（相同或父子包含），请等待其完成后再启动`
-        }
-      } else if (
-        item.direction === 'local-to-remote' &&
-        other.direction === 'local-to-remote' &&
-        item.serverId === other.serverId
-      ) {
-        if (pathsConflict(item.remotePath, other.remotePath, false)) {
-          return `目标路径与活跃任务「${getSyncItemDisplayName(other)}」存在远端路径冲突（相同或父子包含），请等待其完成后再启动`
-        }
+      const { target } = getSyncEndpoints(item)
+      const otherTarget = getSyncEndpoints(other).target
+      const sameHost = target.kind === 'ssh' && otherTarget.kind === 'ssh' &&
+        this.sshManager.getStatus(target.deviceId).activeHost &&
+        this.sshManager.getStatus(target.deviceId).activeHost === this.sshManager.getStatus(otherTarget.deviceId).activeHost &&
+        this.configStore.getServer(target.deviceId)?.port === this.configStore.getServer(otherTarget.deviceId)?.port
+      if ((sameSyncDevice(target, otherTarget) || sameHost) &&
+        pathsConflict(target.path, otherTarget.path, target.kind === 'local')) {
+        return `目标路径与活跃任务「${getSyncItemDisplayName(other)}」冲突，请等待其完成后再启动`
       }
     }
     return null
@@ -499,7 +211,7 @@ export class SyncEngine extends EventEmitter {
     }
 
     const status = this.sshManager.getStatus(item.serverId)
-    if (status.state !== 'connected' || !this.sshManager.getClient(item.serverId)) {
+    if (!item.endpoints && (status.state !== 'connected' || !this.sshManager.getClient(item.serverId))) {
       return { error: '当前服务器未连接，无法执行同步任务' }
     }
 
@@ -508,7 +220,7 @@ export class SyncEngine extends EventEmitter {
     }
 
     const safety = validateSyncItemSafety(item)
-    if (safety.blocked) {
+    if (!item.endpoints && safety.blocked) {
       return { error: safety.reason ?? '目标路径未通过安全校验' }
     }
 
@@ -537,14 +249,63 @@ export class SyncEngine extends EventEmitter {
       nextRunAt: undefined
     }
     this.emitRuntime(state)
-    void this.runTaskRound(item, state)
+    if (item.endpoints) {
+      state.pendingTransfer = this.runEndpointTransfer(item, state, item.endpoints)
+    } else {
+      void this.runTaskRound(item, state)
+    }
     return { ok: true }
+  }
+
+  private abortEndpointTransfers(kind: 'ssh' | 'adb', deviceId: string | undefined, reason: Error): void {
+    for (const state of this.tasks.values()) {
+      const endpoints = state.activeEndpoints
+      if (endpoints && [endpoints.source, endpoints.target].some((end) =>
+        end.kind === kind && (!deviceId || end.deviceId === deviceId))) {
+        state.abortController?.abort(reason)
+      }
+    }
+  }
+
+  private async runEndpointTransfer(item: SyncItem, state: InternalTaskState, endpoints: SyncEndpoints): Promise<void> {
+    const controller = new AbortController()
+    state.abortController = controller
+    state.activeEndpoints = endpoints
+    const taskName = getSyncItemDisplayName(item)
+    const log = (level: LogLevel, message: string) => this.appendLog(item.serverId, taskName, level, message, item.id)
+    try {
+      const result = await this.endpointTransfer.execute(endpoints, controller.signal, (stage) => log('info', stage))
+      state.runtime.lastResult = {
+        status: 'success', finishedAt: Date.now(), filesTransferred: result.files, bytesTransferred: result.bytes
+      }
+      log('success', `拷贝完成（${result.files} 个文件）`)
+    } catch (error) {
+      const cancelled = isAbortError(controller.signal.reason)
+      const message = error instanceof Error ? error.message : String(error)
+      state.runtime.lastResult = { status: cancelled ? 'cancelled' : 'error', finishedAt: Date.now(), message }
+      log(cancelled ? 'warn' : 'error', message)
+    } finally {
+      state.abortController = undefined
+      state.activeEndpoints = undefined
+      state.pendingTransfer = undefined
+      state.runtime.phase = 'idle'
+      this.emitRuntime(state)
+    }
+  }
+
+  getPendingTransfers(): Promise<void>[] {
+    return [...this.tasks.values()].flatMap((state) => state.pendingTransfer ? [state.pendingTransfer] : [])
   }
 
   cancelSingleSync(itemId: string): { ok: boolean; error?: string } {
     const state = this.tasks.get(itemId)
     if (!state || state.runtime.phase === 'idle') {
       return { ok: false, error: '该任务当前未在运行' }
+    }
+
+    if (state.activeEndpoints) {
+      state.abortController?.abort(createAbortError('Transfer cancelled'))
+      return { ok: true }
     }
 
     state.stopping = true
@@ -592,6 +353,7 @@ export class SyncEngine extends EventEmitter {
     }
 
     const { item } = check
+    if (item.endpoints) return { ok: false, error: 'This device pairing supports one-time copy only' }
     const state = this.getOrCreateTaskState(item)
     state.suspending = false
     state.stopping = false
@@ -615,7 +377,7 @@ export class SyncEngine extends EventEmitter {
 
   stopContinuousSync(itemId: string): { ok: boolean; error?: string } {
     const state = this.tasks.get(itemId)
-    if (!state || state.runtime.phase === 'idle') {
+    if (!state || state.runtime.phase === 'idle' || state.activeEndpoints) {
       return { ok: false, error: '该任务当前未处于持续同步状态' }
     }
 
@@ -1013,8 +775,9 @@ export class SyncEngine extends EventEmitter {
   }
 
   private handleServerInterrupted(serverId: string): void {
+    this.abortEndpointTransfers('ssh', serverId, new Error('SSH connection was interrupted'))
     for (const [itemId, state] of this.tasks) {
-      if (state.runtime.serverId !== serverId) continue
+      if (state.activeEndpoints || state.runtime.serverId !== serverId) continue
       if (state.runtime.phase !== 'running' && state.runtime.phase !== 'polling-wait') continue
 
       state.suspending = true
@@ -1092,8 +855,9 @@ export class SyncEngine extends EventEmitter {
   }
 
   private handleServerDisconnected(serverId: string): void {
+    this.abortEndpointTransfers('ssh', serverId, new Error('SSH device disconnected'))
     for (const [, state] of this.tasks) {
-      if (state.runtime.serverId !== serverId) continue
+      if (state.activeEndpoints || state.runtime.serverId !== serverId) continue
       if (state.runtime.phase === 'idle') continue
 
       state.stopping = true
@@ -1133,7 +897,7 @@ export class SyncEngine extends EventEmitter {
         state.timer = undefined
       }
       if (state.abortController) {
-        state.abortController.abort()
+        state.abortController.abort(createAbortError('Application is closing'))
       }
       if (state.sftp) {
         try {

@@ -51,10 +51,40 @@ export interface ServerRuntimeStatus {
   suspendedTaskCount: number
 }
 
+export interface AdbSettings {
+  enabled: boolean
+  manualPath: string
+}
+
+export interface AdbDevice {
+  serial: string
+  state: string
+}
+
+export interface AdbStatus extends AdbSettings {
+  executable?: string
+  version?: string
+  detectionError?: string
+  devices: AdbDevice[]
+  queryError?: string
+  refreshing: boolean
+}
+
+export type SyncEndpoint =
+  | { kind: 'local'; path: string }
+  | { kind: 'ssh'; deviceId: string; path: string }
+  | { kind: 'adb'; deviceId: string; path: string }
+
+export interface SyncEndpoints {
+  source: SyncEndpoint
+  target: SyncEndpoint
+}
+
 export type SyncDirection = 'remote-to-local' | 'local-to-remote'
 export type SyncMode = 'copy' | 'mirror'
 
 export interface SyncItem {
+  endpoints?: SyncEndpoints
   id: string
   serverId: string
   name?: string
@@ -68,6 +98,7 @@ export interface SyncItem {
 }
 
 export interface SaveSyncItemInput {
+  endpoints?: SyncEndpoints
   id?: string
   serverId: string
   name?: string
@@ -136,9 +167,10 @@ export interface SaveTerminalPresetInput {
 }
 
 export type TerminalTabStatus = 'running' | 'exited' | 'interrupted'
-export type TerminalSourceKind = 'ssh' | 'local' | 'wsl'
+export type TerminalSourceKind = 'ssh' | 'local' | 'wsl' | 'adb'
 
 export interface TerminalTabInfo {
+  sessionId?: string
   id: string
   serverId: string
   sourceKind: TerminalSourceKind
@@ -180,11 +212,12 @@ export interface AppConfigData {
   lastSelectedServerId?: string
   alwaysOnTop?: boolean
   defaultTerminalFontSize?: number
+  adb?: AdbSettings
   builtinEnvVisibility?: Record<string, boolean>
 }
 
 export type QuickCommandScope = 'global' | 'server'
-export type QuickCommandEnvType = 'all' | 'ssh' | 'local' | 'wsl'
+export type QuickCommandEnvType = 'all' | 'ssh' | 'local' | 'wsl' | 'adb'
 
 export interface QuickCommandGroup {
   id: string
@@ -222,7 +255,7 @@ export interface SaveQuickCommandItemInput {
   command: string
   confirmBeforeRun: boolean
   description?: string
-  envType?: QuickCommandEnvType
+  envType?: QuickCommandEnvType | null
 }
 
 export type DeleteQuickCommandGroupMode = 'move-to-default' | 'delete-commands'
@@ -241,6 +274,7 @@ export interface QuickCommandsExportFile {
       command: string
       confirmBeforeRun: boolean
       description?: string
+      envType?: QuickCommandEnvType
     }>
   }>
 }
@@ -272,6 +306,7 @@ export interface QuickCommandImportResult {
 }
 
 export interface AppEnvInfo {
+  appVersion: string
   platform: NodeJS.Platform
   electronVersion: string
   nodeVersion: string
@@ -315,6 +350,11 @@ export interface MacLookupProgress {
 }
 
 export interface NexTermApi {
+  getAdbStatus: () => Promise<AdbStatus>
+  setAdbSettings: (settings: AdbSettings) => Promise<AdbStatus>
+  detectAdb: () => Promise<AdbStatus>
+  refreshAdbDevices: () => Promise<AdbStatus>
+  onAdbStatusChanged: (cb: (status: AdbStatus) => void) => () => void
   getEnvInfo: () => Promise<AppEnvInfo>
   getConfig: () => Promise<AppConfigData>
   setTheme: (theme: ThemeMode) => Promise<void>
@@ -359,7 +399,7 @@ export interface NexTermApi {
   createTerminalTab: (input: CreateTerminalTabInput) => Promise<ActionResult<TerminalTabInfo>>
   duplicateTerminalTab: (tabId: string) => Promise<ActionResult<TerminalTabInfo>>
   renameTerminalTab: (tabId: string, title: string) => Promise<ActionResult>
-  writeTerminal: (tabId: string, data: string) => Promise<void>
+  writeTerminal: (tabId: string, data: string, sessionId?: string) => Promise<boolean>
   resizeTerminal: (tabId: string, cols: number, rows: number) => Promise<void>
   reconnectTerminalTab: (tabId: string) => Promise<ActionResult>
   closeTerminalTab: (tabId: string) => Promise<void>

@@ -1,8 +1,9 @@
 import { app, BrowserWindow, nativeTheme, safeStorage, shell } from 'electron'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import type { ThemeMode } from '@shared/types'
 import { registerIpcHandlers } from './ipcHandlers'
+import { AdbService } from './services/adbService'
 import { BuiltinEnvService } from './services/builtinEnvService'
 import { ConfigStore, type SecretStoreAdapter } from './services/configStore'
 import { MacLookupService } from './services/macLookupService'
@@ -13,8 +14,10 @@ import { resolveTitleBarOverlayOptions } from './services/titleBarTheme'
 
 // Ensure Electron stores userData under AppData\Roaming\NexTerm rather than package.json "name"
 app.setName('NexTerm')
-app.setPath('userData', join(app.getPath('appData'), 'NexTerm'))
+const profileDirectory = app.commandLine.getSwitchValue('user-data-dir')
+app.setPath('userData', profileDirectory ? resolve(profileDirectory) : join(app.getPath('appData'), 'NexTerm'))
 
+let adbService: AdbService | null = null
 let mainWindow: BrowserWindow | null = null
 let sshManager: SshSessionManager | null = null
 let syncEngine: SyncEngine | null = null
@@ -94,8 +97,9 @@ app.whenReady().then(() => {
   const configStore = new ConfigStore(userDataDir, createElectronSecretStore())
   const builtinEnvService = new BuiltinEnvService()
   sshManager = new SshSessionManager(configStore)
-  syncEngine = new SyncEngine(configStore, sshManager)
-  terminalManager = new TerminalManager(configStore, sshManager, builtinEnvService)
+  adbService = new AdbService(configStore.getConfig().adb)
+  syncEngine = new SyncEngine(configStore, sshManager, adbService)
+  terminalManager = new TerminalManager(configStore, sshManager, builtinEnvService, undefined, adbService)
   macLookupService = new MacLookupService()
 
   const syncTitleBarTheme = (theme: ThemeMode): void => {
@@ -104,6 +108,7 @@ app.whenReady().then(() => {
 
   registerIpcHandlers({
     configStore,
+    adbService,
     sshManager,
     syncEngine,
     terminalManager,
@@ -117,6 +122,7 @@ app.whenReady().then(() => {
     applyTitleBarTheme(mainWindow, configStore.getConfig().theme)
   })
 
+  void adbService.detect()
   createWindow(configStore.getConfig().theme)
   if (mainWindow && configStore.getConfig().alwaysOnTop) {
     mainWindow.setAlwaysOnTop(true)
@@ -132,7 +138,19 @@ app.whenReady().then(() => {
   })
 })
 
-app.on('before-quit', () => {
+let waitingToQuit = false
+app.on('before-quit', (event) => {
+  const pending = syncEngine?.getPendingTransfers() ?? []
+  if (pending.length > 0) {
+    event.preventDefault()
+    if (!waitingToQuit) {
+      waitingToQuit = true
+      syncEngine?.disposeAll()
+      void Promise.allSettled(pending).then(() => app.quit())
+    }
+    return
+  }
+  adbService?.dispose()
   macLookupService?.dispose()
   terminalManager?.disposeAll()
   syncEngine?.disposeAll()

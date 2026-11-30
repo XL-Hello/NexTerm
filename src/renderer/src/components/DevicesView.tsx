@@ -17,6 +17,7 @@ import {
   XCircle
 } from 'lucide-react'
 import type {
+  AdbStatus,
   BuiltinEnvInfo,
   ServerProfile,
   ServerRuntimeStatus,
@@ -26,11 +27,13 @@ import type {
 import { getServerDisplayName } from '@shared/pathSafety'
 import { useI18n } from '../i18n'
 
-type DeviceTypeFilter = 'all' | 'builtin' | 'ssh'
+type DeviceTypeFilter = 'all' | 'builtin' | 'ssh' | 'adb'
 
 interface DevicesViewProps {
   servers: ServerProfile[]
   builtinEnvs: BuiltinEnvInfo[]
+  adb: AdbStatus
+  onRefreshAdb: () => void
   serverStatuses: Record<string, ServerRuntimeStatus>
   terminalTabsByServer: Record<string, TerminalTabInfo[]>
   terminalPresets: TerminalPreset[]
@@ -81,6 +84,8 @@ function StatusDot({ state }: { state?: ServerRuntimeStatus['state'] }): React.J
 export function DevicesView({
   servers,
   builtinEnvs,
+  adb,
+  onRefreshAdb,
   serverStatuses,
   terminalTabsByServer,
   terminalPresets,
@@ -131,8 +136,11 @@ export function DevicesView({
     return map
   }, [terminalPresets])
 
-  const showBuiltinSection = typeFilter === 'all' || typeFilter === 'builtin'
-  const showSshSection = typeFilter === 'all' || typeFilter === 'ssh'
+  const hasAdb = adb.enabled && Boolean(adb.executable)
+  const effectiveFilter = !hasAdb && typeFilter === 'adb' ? 'all' : typeFilter
+  const showBuiltinSection = effectiveFilter === 'all' || effectiveFilter === 'builtin'
+  const adbDevices = adb.devices.filter(({ serial }) => serial.toLowerCase().includes(query))
+  const showSshSection = effectiveFilter === 'all' || effectiveFilter === 'ssh'
 
   return (
     <div className="h-full flex flex-col min-h-0 bg-surface-base">
@@ -147,7 +155,8 @@ export function DevicesView({
               [
                 { id: 'all', label: t('devices.filterAll') },
                 { id: 'builtin', label: `${t('devices.filterBuiltin')} (${builtinEnvs.length})` },
-                { id: 'ssh', label: `${t('devices.filterSsh')} (${servers.length})` }
+                { id: 'ssh', label: `${t('devices.filterSsh')} (${servers.length})` },
+                ...(hasAdb ? [{ id: 'adb' as const, label: `ADB (${adb.devices.length})` }] : [])
               ] as const
             ).map((opt) => {
               const active = typeFilter === opt.id
@@ -201,14 +210,7 @@ export function DevicesView({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenAddServer}
-            className="h-8 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors"
-          >
-            <Plus className="h-4 w-4" strokeWidth={1.75} />
-            {t('devices.addSsh')}
-          </button>
+
         </div>
       </div>
 
@@ -333,7 +335,11 @@ export function DevicesView({
                   {filteredServers.length}
                 </span>
               </div>
-              <span className="text-[11.5px] text-fg-muted">{t('devices.subtitle')}</span>
+              <button type="button" onClick={onOpenAddServer}
+                className="h-8 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium inline-flex items-center gap-1.5">
+                <Plus className="h-4 w-4" strokeWidth={1.75} />
+                {t('devices.addSsh')}
+              </button>
             </div>
 
             {filteredServers.length === 0 ? (
@@ -536,6 +542,28 @@ export function DevicesView({
                 })}
               </div>
             )}
+          </section>
+        )}
+        {hasAdb && (typeFilter === 'all' || typeFilter === 'adb') && (
+          <section className="space-y-2">
+            <div className="flex justify-between items-center">
+              <h2 className="text-[13.5px] font-semibold text-fg-primary">{t('adb.devices')}</h2>
+              <button type="button" disabled={adb.refreshing} onClick={onRefreshAdb}
+                className="h-8 px-3 rounded-md border border-stroke-strong bg-surface-card text-[12px] disabled:opacity-50">
+                {t(adb.refreshing ? 'adb.refreshing' : 'adb.refresh')}
+              </button>
+            </div>
+            {adb.queryError && <p role="alert" className="text-[12px] text-status-danger-fg">{t('adb.queryError', { reason: adb.queryError })}</p>}
+            {!adb.queryError && !adb.refreshing && adbDevices.length === 0 &&
+              <p className="text-[12px] text-fg-secondary">{adb.devices.length ? t('adb.noMatch') : t('adb.empty')}</p>}
+            {adbDevices.map(({ serial, state }) => (
+              <div key={serial} className="rounded-md border border-stroke-default bg-surface-card px-3 py-2 flex justify-between gap-2 text-[13px]">
+                <span className="font-mono-num">{serial}</span>
+                <span className={state === 'device' ? 'text-status-success-fg' : 'text-fg-secondary'}>
+                  {state === 'device' ? t('adb.online') : state === 'offline' ? t('adb.offline') : state === 'unauthorized' ? t('adb.unauthorized') : state}
+                </span>
+              </div>
+            ))}
           </section>
         )}
       </div>

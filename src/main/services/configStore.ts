@@ -3,6 +3,9 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import type {
+  AdbSettings,
+  SyncEndpoint,
+  SyncEndpoints,
   AppConfigData,
   AppLanguage,
   DeleteQuickCommandGroupMode,
@@ -20,7 +23,7 @@ import type {
   TerminalPreset,
   ThemeMode
 } from '@shared/types'
-import { validateSyncItemSafety } from '@shared/pathSafety'
+import { syncUsesSsh, validateSyncItemSafety } from '@shared/pathSafety'
 import {
   DEFAULT_QUICK_COMMAND_GROUP_ID,
   DEFAULT_QUICK_COMMAND_GROUP_NAME
@@ -189,6 +192,10 @@ export class ConfigStore {
         parsed.defaultTerminalFontSize,
         DEFAULT_TERMINAL_FONT_SIZE
       ),
+      adb: {
+        enabled: parsed.adb?.enabled === true,
+        manualPath: typeof parsed.adb?.manualPath === 'string' ? parsed.adb.manualPath : ''
+      },
       builtinEnvVisibility: normalizeBuiltinEnvVisibility(parsed.builtinEnvVisibility)
     }
   }
@@ -237,6 +244,17 @@ export class ConfigStore {
 
   getConfig(): AppConfigData {
     return structuredClone(this.data)
+  }
+
+  setAdbSettings(settings: AdbSettings): void {
+    const previous = this.data.adb
+    this.data.adb = settings
+    try {
+      this.persistConfig()
+    } catch (error) {
+      this.data.adb = previous
+      throw error
+    }
   }
 
   setTheme(theme: ThemeMode): void {
@@ -374,7 +392,7 @@ export class ConfigStore {
       return false
     }
 
-    this.data.syncItems = this.data.syncItems.filter((item) => item.serverId !== serverId)
+    this.data.syncItems = this.data.syncItems.filter((item) => !syncUsesSsh(item, serverId))
     this.data.terminalPresets = this.data.terminalPresets.filter(
       (preset) => preset.serverId !== serverId
     )
@@ -414,7 +432,64 @@ export class ConfigStore {
       .map((item) => ({ ...item }))
   }
 
+  private normalizeSyncEndpoint(endpoint: SyncEndpoint): SyncEndpoint {
+    if (!endpoint || typeof endpoint.path !== 'string' || !endpoint.path.trim() || /[\x00\r\n]/.test(endpoint.path)) {
+      throw new Error('Each endpoint needs a valid path')
+    }
+    const raw = endpoint.path.trim()
+    if (endpoint.kind === 'local') {
+      if (!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(raw) || /^\\\\[.?]\\/.test(raw)) {
+        throw new Error('Specify a full Windows path')
+      }
+      return { kind: 'local', path: path.win32.normalize(raw) }
+    }
+    if ((endpoint.kind !== 'ssh' && endpoint.kind !== 'adb') || typeof endpoint.deviceId !== 'string' || !endpoint.deviceId.trim()) {
+      throw new Error('Select a device for each remote endpoint')
+    }
+    if (endpoint.kind === 'ssh' && !this.getServer(endpoint.deviceId)) throw new Error('SSH device was not found')
+    if (!raw.startsWith('/')) throw new Error('Specify an absolute remote path')
+    return { kind: endpoint.kind, deviceId: endpoint.deviceId, path: path.posix.normalize(raw).replace(/\/$/, '') || '/' }
+  }
+
+  private normalizeSyncEndpoints(endpoints: SyncEndpoints): SyncEndpoints {
+    const source = this.normalizeSyncEndpoint(endpoints.source)
+    const target = this.normalizeSyncEndpoint(endpoints.target)
+    if (source.kind === 'adb' && target.kind === 'adb') throw new Error('ADB-to-ADB transfer is unavailable in this build')
+    if (source.kind === 'local' && target.kind === 'local') {
+      const relative = path.win32.relative(source.path, target.path)
+      if (!relative || (!relative.startsWith('..\\') && relative !== '..' && !path.win32.isAbsolute(relative))) {
+        throw new Error('The target must differ from the source and lie outside its directory')
+      }
+    }
+    if (source.kind === 'ssh' && target.kind === 'ssh' && source.deviceId === target.deviceId &&
+      (source.path === target.path || target.path.startsWith(source.path === '/' ? '/' : source.path + '/'))) {
+      throw new Error('The target must differ from the source and lie outside its directory')
+    }
+    return { source, target }
+  }
+
   saveSyncItem(input: SaveSyncItemInput): SyncItem {
+    let endpoints = input.endpoints
+    if (endpoints) {
+      const { source, target } = endpoints
+      const ssh = source.kind === 'ssh' && target.kind === 'local' ? source
+        : target.kind === 'ssh' && source.kind === 'local' ? target : undefined
+      const local = source.kind === 'local' ? source : target.kind === 'local' ? target : undefined
+      if (ssh && local) {
+        if (!this.getServer(ssh.deviceId)) throw new Error('SSH device was not found')
+        input = { ...input, serverId: ssh.deviceId, remotePath: ssh.path, localPath: local.path,
+          direction: source.kind === 'ssh' ? 'remote-to-local' : 'local-to-remote' }
+        endpoints = undefined
+      } else {
+        endpoints = this.normalizeSyncEndpoints(endpoints)
+        const devices = [endpoints.source, endpoints.target]
+        const remote = devices.find((end) => end.kind !== 'local')
+        const boundSsh = devices.find((end) => end.kind === 'ssh')
+        input = { ...input, mode: 'copy', direction: endpoints.source.kind === 'local' ? 'local-to-remote' : 'remote-to-local',
+          serverId: boundSsh?.deviceId ?? (remote ? `adb:${remote.deviceId}` : 'local'),
+          remotePath: remote?.path ?? '', localPath: local?.path ?? '' }
+      }
+    }
     const remotePath = input.remotePath.trim()
     const localPath = input.localPath.trim()
     const safety = validateSyncItemSafety({
@@ -423,7 +498,7 @@ export class ConfigStore {
       remotePath,
       localPath
     })
-    if (safety.blocked) {
+    if (!endpoints && safety.blocked) {
       throw new Error(safety.reason ?? '同步路径校验未通过')
     }
 
@@ -439,6 +514,7 @@ export class ConfigStore {
     const existing = existingIndex >= 0 ? this.data.syncItems[existingIndex] : undefined
 
     const item: SyncItem = {
+      ...(endpoints ? { endpoints } : {}),
       id: existing?.id ?? input.id ?? randomUUID(),
       serverId: input.serverId,
       name: input.name?.trim() || undefined,
@@ -467,6 +543,9 @@ export class ConfigStore {
       throw new Error('未找到指定的同步项')
     }
     const existing = this.data.syncItems[index]
+    if (existing.endpoints) {
+      return this.saveSyncItem({ ...existing, endpoints: { source: existing.endpoints.target, target: existing.endpoints.source } })
+    }
     const nextDirection =
       existing.direction === 'remote-to-local' ? 'local-to-remote' : 'remote-to-local'
 
@@ -709,7 +788,7 @@ export class ConfigStore {
       order = maxOrder + 1
     }
 
-    const envType = input.envType ?? existing?.envType
+    const envType = input.envType === null ? undefined : input.envType ?? existing?.envType
     const item: QuickCommandItem = {
       id,
       groupId: input.groupId,
@@ -767,6 +846,7 @@ export class ConfigStore {
             name: item.name,
             command: item.command,
             confirmBeforeRun: Boolean(item.confirmBeforeRun),
+            ...(item.envType ? { envType: item.envType } : {}),
             ...(item.description ? { description: item.description } : {})
           }))
       }))
@@ -844,8 +924,10 @@ export class ConfigStore {
           continue
         }
 
+        const commandEnv = incomingCmd.envType ?? (incomingEnvType !== (targetGroup.envType ?? 'all') ? incomingEnvType : undefined)
         maxItemOrder += 1
         this.data.quickCommandItems.push({
+          ...(commandEnv ? { envType: commandEnv } : {}),
           id: randomUUID(),
           groupId: targetGroup.id,
           name: cmdName,

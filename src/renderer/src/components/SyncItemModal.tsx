@@ -1,468 +1,219 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  AlertTriangle,
-  ArrowRight,
-  Clock,
-  Copy,
-  FolderOpen,
-  FolderSync,
-  ShieldAlert,
-  X
-} from 'lucide-react'
-import type {
-  ActionResult,
-  SaveSyncItemInput,
-  ServerProfile,
-  SyncDirection,
-  SyncItem,
-  SyncMode
-} from '@shared/types'
-import { getServerDisplayName, validateSyncItemSafety } from '@shared/pathSafety'
+import { ArrowLeftRight, FolderSync, X } from 'lucide-react'
+import type { ActionResult, AdbStatus, SaveSyncItemInput, ServerProfile, SyncEndpoint, SyncItem, SyncMode } from '@shared/types'
+import { getServerDisplayName, getSyncEndpoints, validateSyncItemSafety } from '@shared/pathSafety'
 import { useI18n } from '../i18n'
 
 interface SyncItemModalProps {
   open: boolean
   servers: ServerProfile[]
+  adb: AdbStatus
   defaultServerId?: string
   editingItem?: SyncItem | null
   onClose: () => void
   onSave: (input: SaveSyncItemInput) => Promise<ActionResult<SyncItem>>
 }
 
-export function SyncItemModal({
-  open,
-  servers,
-  defaultServerId,
-  editingItem,
-  onClose,
-  onSave
-}: SyncItemModalProps): React.JSX.Element | null {
+const fieldClass = 'h-8 px-2 rounded-md border border-stroke-strong bg-surface-card text-[12px] text-fg-primary'
+const emptyLocal = (): SyncEndpoint => ({ kind: 'local', path: '' })
+
+function EndpointFields({ label, endpoint, servers, adb, onChange }: {
+  label: string
+  endpoint: SyncEndpoint
+  servers: ServerProfile[]
+  adb: AdbStatus
+  onChange: (endpoint: SyncEndpoint) => void
+}): React.JSX.Element {
   const { t } = useI18n()
-  const [targetServerId, setTargetServerId] = useState('')
+  const deviceId = endpoint.kind === 'local' ? '' : endpoint.deviceId
+  const adbIds = new Set(adb.devices.map(({ serial }) => serial))
+  if (endpoint.kind === 'adb' && deviceId) adbIds.add(deviceId)
+  const pick = async (mode: 'file' | 'directory') => {
+    const path = await window.api.pickLocalPath({ mode, title: label, defaultPath: endpoint.path || undefined })
+    if (path) onChange({ kind: 'local', path })
+  }
+
+  return (
+    <fieldset className="min-w-0 rounded-md border border-stroke-default px-3 pb-3 space-y-2">
+      <legend className="px-1 text-[12px] font-medium text-fg-primary">{label}</legend>
+      <select aria-label={`${label} · ${t('syncModal.deviceType')}`} className={'w-full ' + fieldClass} value={endpoint.kind}
+        onChange={(event) => {
+          const kind = event.target.value as SyncEndpoint['kind']
+          if (kind === 'local') onChange(emptyLocal())
+          else if (kind === 'ssh') onChange({ kind, deviceId: servers[0]?.id ?? '', path: '' })
+          else onChange({ kind, deviceId: adb.devices.find(({ state }) => state === 'device')?.serial ?? '', path: '' })
+        }}>
+        <option value="local">{t('sync.local')}</option>
+        <option value="ssh">SSH</option>
+        <option value="adb">ADB</option>
+      </select>
+      {endpoint.kind === 'ssh' && (
+        <select aria-label={`${label} · SSH`} required className={'w-full ' + fieldClass} value={deviceId}
+          onChange={(event) => onChange({ ...endpoint, deviceId: event.target.value })}>
+          <option value="">{t('syncModal.selectDevice')}</option>
+          {servers.map((server) => <option key={server.id} value={server.id}>{getServerDisplayName(server)}</option>)}
+          {deviceId && !servers.some(({ id }) => id === deviceId) && <option value={deviceId}>{deviceId}</option>}
+        </select>
+      )}
+      {endpoint.kind === 'adb' && (
+        <select aria-label={`${label} · ADB`} required className={'w-full ' + fieldClass} value={deviceId}
+          onChange={(event) => onChange({ ...endpoint, deviceId: event.target.value })}>
+          <option value="">{t('syncModal.selectDevice')}</option>
+          {[...adbIds].map((id) => (
+            <option key={id} value={id}>
+              {id} {adb.executable && adb.devices.some(({ serial, state }) => serial === id && state === 'device')
+                ? '' : `(${t('adb.offline')})`}
+            </option>
+          ))}
+        </select>
+      )}
+      <label className="block text-[11.5px] text-fg-secondary">
+        {t(endpoint.kind === 'local' ? 'syncModal.localPath' : 'syncModal.remotePath')}
+        <input value={endpoint.path} required className={'block mt-1 w-full font-mono-num ' + fieldClass}
+          onChange={(event) => onChange({ ...endpoint, path: event.target.value })}
+          placeholder={endpoint.kind === 'local' ? 'C:\\work\\data' : '/path/data'} />
+      </label>
+      {endpoint.kind === 'local' && (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={fieldClass} onClick={() => void pick('file')}>{t('syncModal.pickFile')}</button>
+          <button type="button" className={fieldClass} onClick={() => void pick('directory')}>{t('syncModal.pickFolder')}</button>
+        </div>
+      )}
+    </fieldset>
+  )
+}
+
+export function SyncItemModal({ open, servers, adb, defaultServerId, editingItem, onClose, onSave }: SyncItemModalProps): React.JSX.Element | null {
+  const { t } = useI18n()
   const [name, setName] = useState('')
-  const [direction, setDirection] = useState<SyncDirection>('remote-to-local')
+  const [source, setSource] = useState<SyncEndpoint>(emptyLocal)
+  const [target, setTarget] = useState<SyncEndpoint>(emptyLocal)
   const [mode, setMode] = useState<SyncMode>('copy')
-  const [intervalSec, setIntervalSec] = useState('30')
-  const [remotePath, setRemotePath] = useState('')
-  const [localPath, setLocalPath] = useState('')
+  const [interval, setInterval] = useState('30')
   const [saving, setSaving] = useState(false)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const defaultSshId = (defaultServerId && servers.some(({ id }) => id === defaultServerId) ? defaultServerId : servers[0]?.id)
 
   useEffect(() => {
     if (!open) return
-    setErrorMsg(null)
-    if (editingItem) {
-      setTargetServerId(editingItem.serverId)
-      setName(editingItem.name ?? '')
-      setDirection(editingItem.direction)
-      setMode(editingItem.mode)
-      setIntervalSec(String(editingItem.intervalSec))
-      setRemotePath(editingItem.remotePath)
-      setLocalPath(editingItem.localPath)
-    } else {
-      const initialServer =
-        (defaultServerId && servers.some((s) => s.id === defaultServerId)
-          ? defaultServerId
-          : servers[0]?.id) ?? ''
-      setTargetServerId(initialServer)
-      setName('')
-      setDirection('remote-to-local')
-      setMode('copy')
-      setIntervalSec('30')
-      setRemotePath('')
-      setLocalPath('')
-    }
-  }, [open, editingItem, defaultServerId, servers])
+    const endpoints = editingItem ? getSyncEndpoints(editingItem) : undefined
+    setSource(endpoints?.source ?? (defaultSshId ? { kind: 'ssh', deviceId: defaultSshId, path: '' } : emptyLocal()))
+    setTarget(endpoints?.target ?? emptyLocal())
+    setName(editingItem?.name ?? '')
+    setMode(editingItem?.mode ?? 'copy')
+    setInterval(String(editingItem?.intervalSec ?? 30))
+    setError(null)
+  }, [open, editingItem, defaultSshId])
 
   useEffect(() => {
     if (!open) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) {
-        e.stopPropagation()
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !saving) {
+        event.stopPropagation()
         onClose()
       }
     }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, saving, onClose])
-
-  const safetyCheck = useMemo(() => {
-    if (!remotePath.trim() || !localPath.trim()) {
-      return { blocked: false as const, reason: undefined }
-    }
-    return validateSyncItemSafety({ direction, mode, remotePath, localPath })
-  }, [direction, mode, remotePath, localPath])
+    window.addEventListener('keydown', closeOnEscape, true)
+    return () => window.removeEventListener('keydown', closeOnEscape, true)
+  }, [open, onClose, saving])
 
   if (!open) return null
 
-  const handlePickLocal = async () => {
-    const picked = await window.api.pickLocalPath({
-      mode: 'directory',
-      title: t('syncModal.pickLocalTitle'),
-      defaultPath: localPath || undefined
-    })
-    if (picked) setLocalPath(picked)
-  }
+  const ssh = source.kind === 'ssh' && target.kind === 'local' ? source
+    : target.kind === 'ssh' && source.kind === 'local' ? target : undefined
+  const local = source.kind === 'local' ? source : target.kind === 'local' ? target : undefined
+  const direction = source.kind === 'local' ? 'local-to-remote' : 'remote-to-local'
+  const safety = ssh && local && ssh.path.trim() && local.path.trim()
+    ? validateSyncItemSafety({ direction, mode, remotePath: ssh.path, localPath: local.path })
+    : undefined
+  const unavailable = source.kind === 'adb' && target.kind === 'adb'
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const trimmedRemote = remotePath.trim()
-    const trimmedLocal = localPath.trim()
-    const intervalNum = Number(intervalSec)
-
-    if (!targetServerId) {
-      setErrorMsg(t('syncModal.errSelectDevice'))
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault()
+    const seconds = Number(interval)
+    if (unavailable || safety?.blocked) return
+    if (ssh && (!Number.isFinite(seconds) || seconds < 3 || seconds > 86400)) {
+      setError(t('syncModal.errInterval'))
       return
     }
-    if (!trimmedRemote || !trimmedLocal) {
-      setErrorMsg(t('syncModal.errPathsEmpty'))
-      return
-    }
-    if (!Number.isFinite(intervalNum) || intervalNum < 3 || intervalNum > 86400) {
-      setErrorMsg(t('syncModal.errInterval'))
-      return
-    }
-    const finalSafety = validateSyncItemSafety({
-      direction,
-      mode,
-      remotePath: trimmedRemote,
-      localPath: trimmedLocal
-    })
-    if (finalSafety.blocked) {
-      setErrorMsg(finalSafety.reason || t('syncModal.highRiskTitle'))
-      return
-    }
-
     setSaving(true)
-    setErrorMsg(null)
+    setError(null)
     try {
-      const res = await onSave({
-        id: editingItem?.id,
-        serverId: targetServerId,
-        name: name.trim() || undefined,
-        remotePath: trimmedRemote,
-        localPath: trimmedLocal,
-        direction,
-        mode,
-        intervalSec: Math.round(intervalNum)
+      const result = await onSave({
+        id: editingItem?.id, name, endpoints: { source, target },
+        serverId: ssh?.deviceId ?? '', remotePath: ssh?.path ?? '',
+        localPath: local?.path ?? '', direction, mode: ssh ? mode : 'copy', intervalSec: ssh ? seconds : 30
       })
-      if (res.ok) {
-        onClose()
-      } else {
-        setErrorMsg(res.error || t('toast.syncSaveFailed'))
-      }
+      if (result.ok) onClose()
+      else setError(result.error || t('toast.syncSaveFailed'))
+    } catch (failure) {
+      setError(String(failure))
     } finally {
       setSaving(false)
     }
   }
 
-  const intervalPresets = [
-    { label: '10s', value: 10 },
-    { label: '30s', value: 30 },
-    { label: '60s', value: 60 },
-    { label: t('syncModal.min5'), value: 300 }
-  ]
-
-  const remoteRole = direction === 'remote-to-local' ? 'SRC' : 'DST'
-  const localRole = direction === 'remote-to-local' ? 'DST' : 'SRC'
-
   return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose()
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
-        role="dialog"
-        aria-modal="true"
-        className="w-[560px] max-w-[calc(100vw-32px)] max-h-[calc(100vh-32px)] flex flex-col rounded-lg border border-stroke-default bg-surface-card shadow-fluent-dialog overflow-hidden"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-stroke-default shrink-0">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-accent-soft text-accent border border-stroke-default">
-              <FolderSync className="h-4 w-4" strokeWidth={1.75} />
-            </span>
-            <h2 className="text-[14px] font-semibold text-fg-primary">
-              {editingItem ? t('syncModal.editTitle') : t('syncModal.addTitle')}
-            </h2>
-          </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary hover:bg-surface-subtle hover:text-fg-primary transition-colors"
-            aria-label={t('common.close')}
-          >
-            <X className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-          {errorMsg && (
-            <div className="px-3 py-2 rounded-md border border-status-danger-border bg-status-danger-bg text-[12.5px] text-status-danger-fg">
-              {errorMsg}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-4"
+      onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) onClose() }}>
+      <form onSubmit={save} role="dialog" aria-modal="true" aria-labelledby="sync-edit-title"
+        className="w-[600px] max-w-full max-h-full overflow-hidden flex flex-col rounded-lg border border-stroke-default bg-surface-card shadow-fluent-dialog">
+        <header className="flex justify-between items-center px-5 py-3 border-b border-stroke-default">
+          <h2 id="sync-edit-title" className="flex items-center gap-2 text-[14px] font-semibold">
+            <FolderSync className="h-4 w-4 text-accent" />
+            {t(editingItem ? 'syncModal.editTitle' : 'syncModal.addTitle')}
+          </h2>
+          <button type="button" aria-label={t('common.close')} disabled={saving} onClick={onClose}><X className="h-4 w-4" /></button>
+        </header>
+        <div className="overflow-y-auto px-5 py-4 space-y-4">
+          <label className="block text-[12px] text-fg-secondary">
+            {t('syncModal.remark')} · {t('common.optional')}
+            <input value={name} onChange={(event) => setName(event.target.value)} className={'mt-1 block w-full ' + fieldClass} />
+          </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[13px] font-semibold">{t('syncModal.pairing')}</h3>
+              <button type="button" className={'inline-flex items-center gap-1 ' + fieldClass}
+                onClick={() => { setSource(target); setTarget(source); setError(null) }}>
+                <ArrowLeftRight className="h-3.5 w-3.5" />{t('syncModal.swap')}
+              </button>
             </div>
-          )}
-
-          {/* Target SSH Device */}
-          <div>
-            <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
-              {t('syncModal.targetDevice')} <span className="text-status-danger-fg">*</span>
-            </label>
-            <select
-              value={targetServerId}
-              onChange={(e) => setTargetServerId(e.target.value)}
-              required
-              className="w-full h-8 px-2.5 rounded-md border border-stroke-strong bg-surface-card text-[13px] text-fg-primary"
-            >
-              {servers.length === 0 && <option value="">{t('presets.noTargets')}</option>}
-              {servers.map((srv) => (
-                <option key={srv.id} value={srv.id}>
-                  {getServerDisplayName(srv)} ({srv.username}@{srv.primaryHost}:{srv.port})
-                </option>
-              ))}
-            </select>
+            <div className="grid grid-cols-2 gap-3">
+              <EndpointFields label={t('syncModal.source')} endpoint={source} servers={servers} adb={adb} onChange={setSource} />
+              <EndpointFields label={t('syncModal.target')} endpoint={target} servers={servers} adb={adb} onChange={setTarget} />
+            </div>
           </div>
-
-          {/* Name */}
-          <div>
-            <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
-              {t('syncModal.remark')}{' '}
-              <span className="text-fg-muted font-normal">{t('syncModal.remarkHint')}</span>
-            </label>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t('syncModal.remarkPlaceholder')}
-              className="w-full h-8 px-2.5 rounded-md border border-stroke-strong bg-surface-card text-[13px] text-fg-primary placeholder:text-fg-muted"
-            />
-          </div>
-
-          {/* Direction */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[12.5px] font-medium text-fg-primary">
-                {t('syncModal.direction')} <span className="text-status-danger-fg">*</span>
+          {ssh ? (
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-[12px] text-fg-secondary">{t('syncModal.mode')}
+                <select value={mode} className={'mt-1 block w-full ' + fieldClass}
+                  onChange={(event) => setMode(event.target.value as SyncMode)}>
+                  <option value="copy">{t('syncModal.copyCardTitle')}</option>
+                  <option value="mirror">{t('syncModal.mirrorCardTitle')}</option>
+                </select>
+                <span className="block mt-1">{t(mode === 'copy' ? 'syncModal.copyCardDesc' : 'syncModal.mirrorCardDesc')}</span>
               </label>
-              <span className="text-[11.5px] text-fg-muted">{t('syncModal.directionHint')}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setDirection('remote-to-local')}
-                className={`h-9 px-3 rounded-md border text-[13px] font-medium flex items-center justify-center gap-2 transition-colors ${
-                  direction === 'remote-to-local'
-                    ? 'border-accent bg-accent-soft text-accent'
-                    : 'border-stroke-strong bg-surface-card text-fg-secondary hover:bg-surface-card-hover'
-                }`}
-              >
-                <span>{t('sync.remote')}</span>
-                <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>{t('sync.local')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDirection('local-to-remote')}
-                className={`h-9 px-3 rounded-md border text-[13px] font-medium flex items-center justify-center gap-2 transition-colors ${
-                  direction === 'local-to-remote'
-                    ? 'border-accent bg-accent-soft text-accent'
-                    : 'border-stroke-strong bg-surface-card text-fg-secondary hover:bg-surface-card-hover'
-                }`}
-              >
-                <span>{t('sync.local')}</span>
-                <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} />
-                <span>{t('sync.remote')}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Sync Mode */}
-          <div>
-            <label className="block text-[12.5px] font-medium text-fg-primary mb-1.5">
-              {t('syncModal.mode')} <span className="text-status-danger-fg">*</span>
-            </label>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setMode('copy')}
-                className={`p-3 rounded-md border text-left transition-colors ${
-                  mode === 'copy'
-                    ? 'border-accent bg-accent-soft'
-                    : 'border-stroke-strong bg-surface-card hover:bg-surface-card-hover'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-fg-primary">
-                  <Copy className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                  {t('syncModal.copyCardTitle')}
-                </div>
-                <p className="mt-1 text-[11.5px] text-fg-secondary leading-snug">
-                  {t('syncModal.copyCardDesc')}
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMode('mirror')}
-                className={`p-3 rounded-md border text-left transition-colors ${
-                  mode === 'mirror'
-                    ? 'border-status-warning-border bg-status-warning-bg'
-                    : 'border-stroke-strong bg-surface-card hover:bg-surface-card-hover'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-status-warning-fg">
-                  <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  {t('syncModal.mirrorCardTitle')}
-                </div>
-                <p className="mt-1 text-[11.5px] text-fg-secondary leading-snug">
-                  {t('syncModal.mirrorCardDesc')}
-                </p>
-              </button>
-            </div>
-          </div>
-
-          {/* Continuous Polling Interval */}
-          <div>
-            <label className="flex items-center gap-1.5 text-[12.5px] font-medium text-fg-primary mb-1.5">
-              <Clock className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.75} />
-              {t('syncModal.pollingInterval')}
-            </label>
-            <div className="flex items-center gap-2 flex-wrap">
-              {intervalPresets.map((preset) => {
-                const active = Number(intervalSec) === preset.value
-                return (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    onClick={() => setIntervalSec(String(preset.value))}
-                    className={`h-8 px-3 rounded-md border text-[12.5px] font-mono-num transition-colors ${
-                      active
-                        ? 'border-accent bg-accent-soft text-accent font-medium'
-                        : 'border-stroke-strong bg-surface-card text-fg-secondary hover:bg-surface-card-hover'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                )
-              })}
-              <div className="flex items-center gap-1.5 ml-auto">
-                <span className="text-[12px] text-fg-secondary">{t('syncModal.custom')}</span>
-                <input
-                  type="number"
-                  min={3}
-                  max={86400}
-                  value={intervalSec}
-                  onChange={(e) => setIntervalSec(e.target.value)}
-                  className="w-20 h-8 px-2 rounded-md border border-stroke-strong bg-surface-card font-mono-num text-[12.5px] text-fg-primary"
-                />
-                <span className="text-[12px] text-fg-secondary">{t('syncModal.seconds')}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Remote Path */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-[12.5px] font-medium text-fg-primary">
-                {t('syncModal.remotePath')} <span className="text-status-danger-fg">*</span>
+              <label className="text-[12px] text-fg-secondary">{t('syncModal.pollingInterval')} ({t('syncModal.seconds')})
+                <input value={interval} type="number" min="3" max="86400"
+                  onChange={(event) => setInterval(event.target.value)} className={'mt-1 block w-full ' + fieldClass} />
               </label>
-              <span
-                className={`px-1.5 py-0.5 rounded font-mono-num text-[10.5px] font-semibold border ${
-                  remoteRole === 'SRC'
-                    ? 'bg-accent-soft text-accent border-stroke-default'
-                    : mode === 'mirror'
-                      ? 'bg-status-warning-bg text-status-warning-fg border-status-warning-border'
-                      : 'bg-surface-subtle text-fg-secondary border-stroke-default'
-                }`}
-              >
-                {remoteRole}
-              </span>
             </div>
-            <input
-              type="text"
-              value={remotePath}
-              onChange={(e) => setRemotePath(e.target.value)}
-              placeholder="/home/nvidia/project/output"
-              required
-              className="w-full h-8 px-2.5 rounded-md border border-stroke-strong bg-surface-card font-mono-num text-[12.5px] text-fg-primary placeholder:text-fg-muted"
-            />
-          </div>
-
-          {/* Local Path */}
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-[12.5px] font-medium text-fg-primary">
-                {t('syncModal.localPath')} <span className="text-status-danger-fg">*</span>
-              </label>
-              <span
-                className={`px-1.5 py-0.5 rounded font-mono-num text-[10.5px] font-semibold border ${
-                  localRole === 'SRC'
-                    ? 'bg-accent-soft text-accent border-stroke-default'
-                    : mode === 'mirror'
-                      ? 'bg-status-warning-bg text-status-warning-fg border-status-warning-border'
-                      : 'bg-surface-subtle text-fg-secondary border-stroke-default'
-                }`}
-              >
-                {localRole}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={localPath}
-                onChange={(e) => setLocalPath(e.target.value)}
-                placeholder="D:\workspace\project\output"
-                required
-                className="flex-1 h-8 px-2.5 rounded-md border border-stroke-strong bg-surface-card font-mono-num text-[12.5px] text-fg-primary placeholder:text-fg-muted"
-              />
-              <button
-                type="button"
-                onClick={handlePickLocal}
-                className="h-8 px-2.5 rounded-md border border-stroke-strong bg-surface-card hover:bg-surface-card-hover text-[12.5px] text-fg-primary inline-flex items-center gap-1 shrink-0 transition-colors"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.75} />
-                {t('common.browse')}
-              </button>
-            </div>
-          </div>
-
-          {/* Real-time High-Risk Mirror Path Hard Block */}
-          {safetyCheck.blocked && (
-            <div className="flex items-start gap-2.5 px-3 py-2.5 rounded-md border border-status-danger-border bg-status-danger-bg text-[12.5px] text-status-danger-fg">
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.75} />
-              <div>
-                <div className="font-semibold">{t('syncModal.highRiskTitle')}</div>
-                <div className="mt-0.5">{safetyCheck.reason}</div>
-              </div>
-            </div>
+          ) : <p className="text-[12px] text-fg-secondary">{t('syncModal.oneTimeOnly')}</p>}
+          {(unavailable || safety?.blocked || error) && (
+            <p role="alert" className="rounded-md border border-status-danger-border bg-status-danger-bg p-2 text-[12px] text-status-danger-fg">
+              {unavailable ? t('syncModal.adbToAdbUnavailable') : safety?.blocked ? safety.reason : error}
+            </p>
           )}
         </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 px-5 py-3 bg-surface-base border-t border-stroke-default shrink-0">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            className="h-8 px-3.5 rounded-md border border-stroke-strong bg-surface-card hover:bg-surface-card-hover text-[13px] font-medium text-fg-primary transition-colors"
-          >
-            {t('common.cancel')}
+        <footer className="flex justify-end gap-2 px-5 py-3 border-t border-stroke-default bg-surface-base">
+          <button type="button" className={fieldClass} disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
+          <button type="submit" disabled={saving || unavailable || safety?.blocked}
+            className="h-8 px-4 rounded-md bg-accent text-accent-fg text-[13px] disabled:opacity-50">
+            {t(saving ? 'common.saving' : 'syncModal.saveBtn')}
           </button>
-          <button
-            type="submit"
-            disabled={saving || safetyCheck.blocked || !targetServerId}
-            className="h-8 px-4 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            {saving ? t('common.saving') : t('syncModal.saveBtn')}
-          </button>
-        </div>
+        </footer>
       </form>
-    </div>,
-    document.body
+    </div>, document.body
   )
 }

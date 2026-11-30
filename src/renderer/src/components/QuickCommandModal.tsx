@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { AlertTriangle, Globe, Server, X, Zap } from 'lucide-react'
 import type {
   ActionResult,
+  QuickCommandEnvType,
   QuickCommandGroup,
   QuickCommandItem,
   SaveQuickCommandItemInput
@@ -33,6 +34,7 @@ export function QuickCommandModal({
   const [name, setName] = useState('')
   const [groupId, setGroupId] = useState('')
   const [command, setCommand] = useState('')
+  const [environment, setEnvironment] = useState<QuickCommandEnvType | ''>('')
   const [confirmBeforeRun, setConfirmBeforeRun] = useState(false)
   const [description, setDescription] = useState('')
   const [saving, setSaving] = useState(false)
@@ -47,6 +49,7 @@ export function QuickCommandModal({
       setName(editingItem.name)
       setGroupId(editingItem.groupId)
       setCommand(editingItem.command)
+      setEnvironment(editingItem.envType ?? '')
       setConfirmBeforeRun(editingItem.confirmBeforeRun)
       setDescription(editingItem.description ?? '')
     } else {
@@ -58,6 +61,7 @@ export function QuickCommandModal({
         ''
       setGroupId(fallbackGroup)
       setCommand(initialCommand ?? '')
+      setEnvironment('')
       setConfirmBeforeRun(false)
       setDescription('')
     }
@@ -104,6 +108,7 @@ export function QuickCommandModal({
         name: name.trim(),
         command,
         confirmBeforeRun,
+        envType: environment || null,
         description: description.trim() || undefined
       })
       if (res.ok) {
@@ -241,6 +246,19 @@ export function QuickCommandModal({
               className="w-full px-2.5 py-2 rounded-md border border-stroke-strong bg-surface-console font-mono-num text-[12.5px] leading-relaxed text-fg-primary placeholder:text-fg-muted resize-y"
             />
           </div>
+
+          <label className="block text-[12.5px] text-fg-primary">
+            {t('qcmdGroupModal.envType')}
+            <select value={environment} onChange={(event) => setEnvironment(event.target.value as QuickCommandEnvType | '')}
+              className="block w-full h-8 mt-1 px-2 rounded-md border border-stroke-strong bg-surface-card">
+              <option value="">{t('qcmd.envInherit')}</option>
+              <option value="all">{t('qcmd.envAll')}</option>
+              <option value="adb">ADB</option>
+              <option value="ssh">{t('qcmd.envSsh')}</option>
+              <option value="local">{t('qcmd.envLocal')}</option>
+              <option value="wsl">{t('qcmd.envWsl')}</option>
+            </select>
+          </label>
 
           <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-stroke-default bg-surface-base cursor-pointer hover:bg-surface-subtle transition-colors">
             <input

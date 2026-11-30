@@ -26,7 +26,8 @@ import type {
   TerminalTabInfo,
   ThemeMode
 } from '@shared/types'
-import { splitQuickCommandLinesForExecution } from '@shared/quickCommandUtils'
+import { canRunQuickCommandInAdbContext, splitQuickCommandLinesForExecution } from '@shared/quickCommandUtils'
+import { syncUsesSsh } from '@shared/pathSafety'
 import { getLineEndingForTerminal, resolveTerminalSourceKind } from '@shared/terminalCwd'
 import { translate } from '../i18n'
 
@@ -426,7 +427,7 @@ export function useWorkbench() {
   const visibleTerminalTabs = useMemo(() => {
     if (terminalFilterIds.length === 0) return allTerminalTabs
     const filterSet = new Set(terminalFilterIds)
-    return allTerminalTabs.filter((t) => filterSet.has(t.serverId))
+    return allTerminalTabs.filter((t) => filterSet.has(t.serverId) || (t.sourceKind === 'adb' && filterSet.has('adb:')))
   }, [allTerminalTabs, terminalFilterIds])
 
   const activeTerminalTab = useMemo<TerminalTabInfo | undefined>(() => {
@@ -519,7 +520,7 @@ export function useWorkbench() {
           }
           return next
         })
-        setSyncItems((prev) => prev.filter((i) => i.serverId !== serverId))
+        setSyncItems((prev) => prev.filter((i) => !syncUsesSsh(i, serverId)))
         setTerminalPresets((prev) => prev.filter((p) => p.serverId !== serverId))
         setTerminalFilterIds((prev) => prev.filter((id) => id !== serverId))
         const removedGroupIds = new Set(
@@ -787,7 +788,7 @@ export function useWorkbench() {
         setActiveTerminalTabId(tab.id)
         // If current filter hides this server, include it so the new tab is immediately visible
         setTerminalFilterIds((prev) =>
-          prev.length > 0 && !prev.includes(tab.serverId) ? [...prev, tab.serverId] : prev
+          prev.length > 0 && !prev.includes(tab.serverId) && !(tab.sourceKind === 'adb' && prev.includes('adb:')) ? [...prev, tab.serverId] : prev
         )
       } else if (!res.ok) {
         addToast(res.error || translate(languageRef.current, 'toast.createTabFailed'), 'danger')
@@ -809,7 +810,7 @@ export function useWorkbench() {
         })
         setActiveTerminalTabId(tab.id)
         setTerminalFilterIds((prev) =>
-          prev.length > 0 && !prev.includes(tab.serverId) ? [...prev, tab.serverId] : prev
+          prev.length > 0 && !prev.includes(tab.serverId) && !(tab.sourceKind === 'adb' && prev.includes('adb:')) ? [...prev, tab.serverId] : prev
         )
       } else if (!res.ok) {
         addToast(res.error || translate(languageRef.current, 'toast.duplicateTabFailed'), 'danger')
@@ -1015,8 +1016,16 @@ export function useWorkbench() {
         return
       }
 
+      const environment = item.envType ?? quickCommandGroups.find((group) => group.id === item.groupId)?.envType ?? 'all'
+      const allows = (kind?: TerminalSourceKind) => {
+        if (canRunQuickCommandInAdbContext(environment, kind)) return true
+        addToast(translate(languageRef.current, 'adb.wrongEnv', { environment: environment.toUpperCase() }), 'warning')
+        return false
+      }
+      if (environment === 'adb' && !allows(activeTerminalTab?.sourceKind)) return
+
       const writeLinesSequentially = async (
-        tabId: string,
+        tab: TerminalTabInfo,
         lineEnding: '\r' | '\n',
         initialDelayMs: number
       ) => {
@@ -1024,7 +1033,11 @@ export function useWorkbench() {
           await new Promise((resolve) => window.setTimeout(resolve, initialDelayMs))
         }
         for (let i = 0; i < lines.length; i++) {
-          await window.api.writeTerminal(tabId, `${lines[i]}${lineEnding}`)
+          const sent = await window.api.writeTerminal(tab.id, `${lines[i]}${lineEnding}`, tab.sessionId).catch(() => false)
+          if (!sent) {
+            addToast(translate(languageRef.current, 'adb.commandStopped'), 'warning')
+            return
+          }
           if (i < lines.length - 1) {
             await new Promise((resolve) => window.setTimeout(resolve, 40))
           }
@@ -1034,6 +1047,7 @@ export function useWorkbench() {
       if (mode === 'run' && activeTerminalTab) {
         const sourceKind =
           activeTerminalTab.sourceKind ?? resolveTerminalSourceKind(activeTerminalTab.serverId)
+        if (!allows(sourceKind)) return
         if (sourceKind === 'ssh') {
           const tabServerConnected =
             serverStatuses[activeTerminalTab.serverId]?.state === 'connected'
@@ -1046,7 +1060,7 @@ export function useWorkbench() {
             )
             return
           }
-        } else if (activeTerminalTab.status === 'exited') {
+        } else if (activeTerminalTab.status !== 'running') {
           addToast(
             translate(languageRef.current, 'terminal.exitedBanner', {
               name: activeTerminalTab.title
@@ -1056,7 +1070,7 @@ export function useWorkbench() {
           return
         }
         const lineEnding = getLineEndingForTerminal(sourceKind, activeTerminalTab.serverId)
-        await writeLinesSequentially(activeTerminalTab.id, lineEnding, 0)
+        await writeLinesSequentially(activeTerminalTab, lineEnding, 0)
         return
       }
 
@@ -1099,6 +1113,7 @@ export function useWorkbench() {
         return
       }
 
+      if (!allows(targetSourceKind)) return
       const defaultPreset = terminalPresets.find(
         (p) => p.serverId === targetServerId && p.isDefault
       )
@@ -1119,7 +1134,7 @@ export function useWorkbench() {
         const newSourceKind = newTab.sourceKind ?? targetSourceKind
         const lineEnding = getLineEndingForTerminal(newSourceKind, newTab.serverId)
         const delayMs = newSourceKind === 'ssh' ? (inheritedPath ? 220 : 80) : 320
-        void writeLinesSequentially(newTab.id, lineEnding, delayMs)
+        await writeLinesSequentially(newTab, lineEnding, delayMs)
       }
     },
     [
@@ -1128,6 +1143,7 @@ export function useWorkbench() {
       firstOnlineServerId,
       builtinEnvs,
       terminalPresets,
+      quickCommandGroups,
       createTerminalTab,
       addToast
     ]

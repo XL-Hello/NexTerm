@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
+  AdbSettings,
+  AdbStatus,
   AppLanguage,
   CreateTerminalTabInput,
   DeleteQuickCommandGroupMode,
@@ -30,6 +32,11 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 }
 
 const api: NexTermApi = {
+  getAdbStatus: () => ipcRenderer.invoke('adb:getStatus'),
+  detectAdb: () => ipcRenderer.invoke('adb:detect'),
+  refreshAdbDevices: () => ipcRenderer.invoke('adb:refresh'),
+  setAdbSettings: (settings: AdbSettings) => ipcRenderer.invoke('adb:setSettings', settings),
+  onAdbStatusChanged: (cb) => subscribe<AdbStatus>('event:adbStatusChanged', cb),
   getEnvInfo: () => ipcRenderer.invoke('app:getEnvInfo'),
   getConfig: () => ipcRenderer.invoke('config:get'),
   setTheme: (theme: ThemeMode) => ipcRenderer.invoke('config:setTheme', theme),
@@ -82,8 +89,8 @@ const api: NexTermApi = {
   duplicateTerminalTab: (tabId: string) => ipcRenderer.invoke('terminal:duplicateTab', tabId),
   renameTerminalTab: (tabId: string, title: string) =>
     ipcRenderer.invoke('terminal:renameTab', tabId, title),
-  writeTerminal: (tabId: string, data: string) =>
-    ipcRenderer.invoke('terminal:write', tabId, data),
+  writeTerminal: (tabId: string, data: string, sessionId?: string) =>
+    ipcRenderer.invoke('terminal:write', tabId, data, sessionId),
   resizeTerminal: (tabId: string, cols: number, rows: number) =>
     ipcRenderer.invoke('terminal:resize', tabId, cols, rows),
   reconnectTerminalTab: (tabId: string) =>

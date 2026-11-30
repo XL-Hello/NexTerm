@@ -23,6 +23,7 @@ import type {
   TerminalSourceKind
 } from '@shared/types'
 import {
+  canRunQuickCommandInAdbContext,
   countCommandLines,
   DEFAULT_QUICK_COMMAND_GROUP_ID,
   getCommandFirstLine
@@ -44,11 +45,12 @@ interface PendingExecution {
 
 const ENV_TYPE_KEYS: Record<
   Exclude<QuickCommandEnvType, 'all'>,
-  'qcmd.envSsh' | 'qcmd.envLocal' | 'qcmd.envWsl'
+  'qcmd.envSsh' | 'qcmd.envLocal' | 'qcmd.envWsl' | 'qcmd.envAdb'
 > = {
   ssh: 'qcmd.envSsh',
   local: 'qcmd.envLocal',
-  wsl: 'qcmd.envWsl'
+  wsl: 'qcmd.envWsl',
+  adb: 'qcmd.envAdb'
 }
 
 function getGroupEnvMatchRank(
@@ -498,6 +500,8 @@ export function QuickCommandsPanel({
                         </div>
                       ) : (
                         groupItems.map((item) => {
+                          const environment = item.envType ?? group.envType ?? 'all'
+                          const blocked = !canRunQuickCommandInAdbContext(environment, activeTerminalSourceKind)
                           const lineCount = countCommandLines(item.command)
                           const firstLine = getCommandFirstLine(item.command)
                           const tooltip = item.description
@@ -507,8 +511,8 @@ export function QuickCommandsPanel({
                           return (
                             <div
                               key={item.id}
-                              onClick={() => handleCardAction(item, 'run')}
-                              title={tooltip}
+                              onClick={blocked ? undefined : () => handleCardAction(item, 'run')}
+                              title={blocked ? t('adb.wrongEnv', { environment: environment.toUpperCase() }) : tooltip}
                               className="group/card rounded-md border border-stroke-default bg-surface-card hover:bg-surface-card-hover hover:border-stroke-strong px-2.5 py-2 cursor-pointer transition-colors shadow-fluent-card"
                             >
                               {/* Row 1: Name + badges */}
@@ -516,6 +520,7 @@ export function QuickCommandsPanel({
                                 <span className="flex-1 min-w-0 text-[12.5px] font-medium text-fg-primary truncate">
                                   {item.name}
                                 </span>
+                                {item.envType === 'adb' && <span className="text-[10px] text-accent">ADB</span>}
                                 {lineCount > 1 && (
                                   <span className="shrink-0 px-1 py-0.2 rounded bg-surface-subtle border border-stroke-default font-mono-num text-[10px] text-fg-secondary">
                                     {t('qcmd.linesCount', { count: lineCount })}
@@ -544,18 +549,20 @@ export function QuickCommandsPanel({
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
+                                    disabled={blocked}
                                     onClick={() => handleCardAction(item, 'run')}
                                     title={t('qcmd.runTitle')}
-                                    className="h-5.5 px-1.5 rounded text-[11px] text-fg-secondary hover:bg-surface-subtle hover:text-accent inline-flex items-center gap-1 transition-colors"
+                                    className="h-5.5 px-1.5 rounded text-[11px] text-fg-secondary hover:bg-surface-subtle hover:text-accent inline-flex items-center gap-1 transition-colors disabled:opacity-40"
                                   >
                                     <Play className="h-3 w-3" strokeWidth={1.75} />
                                     <span>{t('qcmd.run')}</span>
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={blocked}
                                     onClick={() => handleCardAction(item, 'new-tab')}
                                     title={t('qcmd.runNewTabTitle')}
-                                    className="h-5.5 px-1.5 rounded text-[11px] text-fg-secondary hover:bg-surface-subtle hover:text-accent inline-flex items-center gap-1 transition-colors"
+                                    className="h-5.5 px-1.5 rounded text-[11px] text-fg-secondary hover:bg-surface-subtle hover:text-accent inline-flex items-center gap-1 transition-colors disabled:opacity-40"
                                   >
                                     <span className="relative inline-flex items-center">
                                       <Play className="h-3 w-3" strokeWidth={1.75} />

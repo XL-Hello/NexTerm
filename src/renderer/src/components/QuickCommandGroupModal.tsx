@@ -212,7 +212,8 @@ export function QuickCommandGroupModal({
                   { id: 'all', label: t('qcmd.envAll') },
                   { id: 'ssh', label: t('qcmd.envSsh') },
                   { id: 'local', label: t('qcmd.envLocal') },
-                  { id: 'wsl', label: t('qcmd.envWsl') }
+                  { id: 'wsl', label: t('qcmd.envWsl') },
+                  { id: 'adb', label: t('qcmd.envAdb') }
                 ] as const
               ).map((opt) => {
                 const active = envType === opt.id

@@ -13,12 +13,13 @@ import {
   Plug,
   Plus,
   Repeat,
-  Server,
   Square,
   Trash2
 } from 'lucide-react'
 import type {
+  AdbStatus,
   LogEntry,
+  SyncEndpoint,
   ServerProfile,
   ServerRuntimeStatus,
   SyncItem,
@@ -26,6 +27,8 @@ import type {
 } from '@shared/types'
 import {
   getDestinationInfo,
+  getSyncEndpoints,
+  syncUsesSsh,
   getServerDisplayName,
   getSyncItemDisplayName
 } from '@shared/pathSafety'
@@ -33,6 +36,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { useI18n, type TranslationKey } from '../i18n'
 
 interface FileSyncViewProps {
+  adb: AdbStatus
   servers: ServerProfile[]
   serverStatuses: Record<string, ServerRuntimeStatus>
   syncItems: SyncItem[]
@@ -51,7 +55,6 @@ interface FileSyncViewProps {
   onOpenLocalFolder: (localPath: string) => Promise<unknown>
   onClearLogs: (serverId?: string) => Promise<unknown>
   onConnectServer: (serverId: string) => void
-  onNavigateDevices: () => void
 }
 
 function formatTime(ts: number): string {
@@ -88,6 +91,7 @@ type PendingConfirm =
   | { type: 'delete'; item: SyncItem }
 
 export function FileSyncView({
+  adb,
   servers,
   serverStatuses,
   syncItems,
@@ -105,8 +109,7 @@ export function FileSyncView({
   onStopContinuousSync,
   onOpenLocalFolder,
   onClearLogs,
-  onConnectServer,
-  onNavigateDevices
+  onConnectServer
 }: FileSyncViewProps): React.JSX.Element {
   const { t } = useI18n()
   const [deviceFilter, setDeviceFilter] = useState<string>('all')
@@ -137,7 +140,7 @@ export function FileSyncView({
 
   const filteredSyncItems = useMemo(() => {
     if (deviceFilter === 'all') return syncItems
-    return syncItems.filter((item) => item.serverId === deviceFilter)
+    return syncItems.filter((item) => syncUsesSsh(item, deviceFilter))
   }, [syncItems, deviceFilter])
 
   // Tick every second when any item is in polling-wait or has lastResult
@@ -172,8 +175,14 @@ export function FileSyncView({
     }
   }, [filteredLogs.length, logPanelOpen])
 
+  const confirmationChanged = Boolean(pendingConfirm && pendingConfirm.type !== 'delete' &&
+    !syncItems.some((item) => item.id === pendingConfirm.item.id && item.updatedAt === pendingConfirm.item.updatedAt))
   const handleConfirmAction = async () => {
     if (!pendingConfirm) return
+    if (confirmationChanged) {
+      setPendingConfirm(null)
+      return
+    }
     setConfirmBusy(true)
     try {
       if (pendingConfirm.type === 'single') {
@@ -187,6 +196,18 @@ export function FileSyncView({
     } finally {
       setConfirmBusy(false)
     }
+  }
+
+  const endpointLabel = (end: SyncEndpoint): string => {
+    if (end.kind === 'local') return t('sync.local')
+    if (end.kind === 'adb') return 'ADB · ' + end.deviceId
+    const server = serverMap.get(end.deviceId)
+    return 'SSH · ' + (server ? getServerDisplayName(server) : end.deviceId)
+  }
+  const endpointReady = (end: SyncEndpoint): boolean => {
+    if (end.kind === 'local') return true
+    if (end.kind === 'ssh') return serverStatuses[end.deviceId]?.state === 'connected'
+    return Boolean(adb.executable && adb.devices.some(({ serial, state }) => serial === end.deviceId && state === 'device'))
   }
 
   return (
@@ -213,7 +234,7 @@ export function FileSyncView({
               {servers.map((srv) => {
                 const st = serverStatuses[srv.id]?.state ?? 'disconnected'
                 const dot = st === 'connected' ? '●' : st === 'interrupted' ? '▲' : '○'
-                const count = syncItems.filter((i) => i.serverId === srv.id).length
+                const count = syncItems.filter((i) => syncUsesSsh(i, srv.id)).length
                 return (
                   <option key={srv.id} value={srv.id}>
                     {dot} {getServerDisplayName(srv)} ({count})
@@ -226,9 +247,8 @@ export function FileSyncView({
 
         <button
           type="button"
-          disabled={servers.length === 0}
           onClick={() => onOpenAddSync(deviceFilter !== 'all' ? deviceFilter : undefined)}
-          title={servers.length === 0 ? t('sync.noServersBanner') : t('sync.addItemTitle')}
+          title={t('sync.addItemTitle')}
           className="h-8 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 disabled:pointer-events-none"
         >
           <Plus className="h-4 w-4" strokeWidth={1.75} />
@@ -238,20 +258,7 @@ export function FileSyncView({
 
       {/* Global Sync Items List (NO global opacity/pointer-events lock!) */}
       <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2">
-        {servers.length === 0 ? (
-          <div className="h-full min-h-[220px] flex flex-col items-center justify-center rounded-lg border border-dashed border-stroke-strong bg-surface-card/60 text-center p-6 gap-2.5">
-            <Server className="h-9 w-9 text-fg-muted" strokeWidth={1.5} />
-            <p className="text-[13.5px] font-medium text-fg-primary">{t('devices.noSshTitle')}</p>
-            <p className="text-[12px] text-fg-secondary max-w-sm">{t('sync.noServersBanner')}</p>
-            <button
-              type="button"
-              onClick={onNavigateDevices}
-              className="mt-1 h-8 px-3.5 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors"
-            >
-              {t('sync.goDevices')}
-            </button>
-          </div>
-        ) : filteredSyncItems.length === 0 ? (
+        {filteredSyncItems.length === 0 ? (
           <div className="h-full min-h-[200px] flex flex-col items-center justify-center rounded-lg border border-dashed border-stroke-strong bg-surface-card/60 text-center p-6">
             <FolderSync className="h-9 w-9 text-fg-muted mb-2.5" strokeWidth={1.5} />
             <p className="text-[13.5px] font-medium text-fg-primary">{t('sync.emptyTitle')}</p>
@@ -271,14 +278,18 @@ export function FileSyncView({
                 ? Math.max(0, Math.ceil((rt.nextRunAt - now) / 1000))
                 : null
 
+            const endpoints = getSyncEndpoints(item)
+            const ready = endpointReady(endpoints.source) && endpointReady(endpoints.target)
+            const localEndpoint = endpoints.target.kind === 'local' ? endpoints.target : endpoints.source.kind === 'local' ? endpoints.source : undefined
             const boundServer = serverMap.get(item.serverId)
-            const boundServerName = boundServer
-              ? getServerDisplayName(boundServer)
+            const boundServerName = item.endpoints
+              ? (ready ? t('adb.online') : t('adb.offline'))
+              : boundServer ? getServerDisplayName(boundServer)
               : t('common.unknown')
             const srvState = serverStatuses[item.serverId]?.state ?? 'disconnected'
             const isSrvConnected = srvState === 'connected'
             const isSrvConnecting = srvState === 'connecting'
-            const srvDotClass =
+            const srvDotClass = item.endpoints ? (ready ? 'bg-status-success-fg' : 'bg-fg-muted') :
               srvState === 'connected'
                 ? 'bg-status-success-fg'
                 : srvState === 'connecting'
@@ -312,7 +323,9 @@ export function FileSyncView({
                       {/* Direction pill + quick flip */}
                       <div className="inline-flex items-center rounded border border-stroke-default bg-surface-subtle overflow-hidden">
                         <span className="px-2 py-0.5 text-[11.5px] font-medium text-fg-primary inline-flex items-center gap-1">
-                          {item.direction === 'remote-to-local' ? (
+                          {item.endpoints ? (
+                            <><span>{endpointLabel(endpoints.source)}</span><ArrowRight className="h-3 w-3 text-accent" /><span>{endpointLabel(endpoints.target)}</span></>
+                          ) : item.direction === 'remote-to-local' ? (
                             <>
                               <span>{t('sync.remote')}</span>
                               <ArrowRight className="h-3 w-3 text-accent" strokeWidth={2} />
@@ -350,9 +363,9 @@ export function FileSyncView({
                       )}
 
                       {/* Interval tag */}
-                      <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded bg-surface-subtle text-fg-secondary">
+                      {!item.endpoints && <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded bg-surface-subtle text-fg-secondary">
                         {t('sync.interval', { val: formatInterval(item.intervalSec) })}
-                      </span>
+                      </span>}
 
                       {/* Runtime status badge */}
                       {phase === 'suspended' ? (
@@ -387,7 +400,7 @@ export function FileSyncView({
                             ? `✓ ${formatRelativeTime(rt.lastResult.finishedAt, now, t)}`
                             : rt.lastResult.status === 'error'
                               ? `✕ ${t('sync.statusFailed')}${rt.lastResult.message ? `: ${rt.lastResult.message}` : ''}`
-                              : t('sync.statusCancelled')}
+                              : `${t('sync.statusCancelled')}${item.endpoints && rt.lastResult.message ? ': ' + rt.lastResult.message : ''}`}
                         </span>
                       ) : null}
                     </div>
@@ -408,7 +421,7 @@ export function FileSyncView({
 
                   {/* Right Action Buttons (Card-level gatekeeping!) */}
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {!isSrvConnected && (
+                    {!item.endpoints && !isSrvConnected && (
                       <button
                         type="button"
                         disabled={isSrvConnecting}
@@ -430,15 +443,15 @@ export function FileSyncView({
                       </button>
                     )}
 
-                    <button
+                    {localEndpoint && <button
                       type="button"
-                      onClick={() => void onOpenLocalFolder(item.localPath)}
+                      onClick={() => void onOpenLocalFolder(localEndpoint.path)}
                       title={t('sync.openFolderTitle')}
                       className="h-7 px-2.5 rounded-md border border-stroke-strong bg-surface-card hover:bg-surface-subtle text-[12px] text-fg-primary inline-flex items-center gap-1 transition-colors"
                     >
                       <FolderOpen className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.75} />
                       <span className="hidden xl:inline">{t('sync.openFolder')}</span>
-                    </button>
+                    </button>}
 
                     {/* Single Sync / Cancel */}
                     {isRunning && !isContinuous ? (
@@ -453,7 +466,7 @@ export function FileSyncView({
                     ) : (
                       <button
                         type="button"
-                        disabled={isLocked || !isSrvConnected}
+                        disabled={isLocked || (item.endpoints ? !ready : !isSrvConnected)}
                         onClick={() => setPendingConfirm({ type: 'single', item })}
                         title={t('sync.singleSync')}
                         className="h-7 px-2.5 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[12px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
@@ -464,7 +477,7 @@ export function FileSyncView({
                     )}
 
                     {/* Continuous Sync / Stop */}
-                    {isContinuous ? (
+                    {!item.endpoints && (isContinuous ? (
                       <button
                         type="button"
                         onClick={() => void onStopContinuousSync(item.id)}
@@ -484,7 +497,7 @@ export function FileSyncView({
                         <Repeat className="h-3 w-3 text-fg-secondary" strokeWidth={1.75} />
                         {t('sync.startCont')}
                       </button>
-                    )}
+                    ))}
 
                     <button
                       type="button"
@@ -669,7 +682,7 @@ export function FileSyncView({
           onConfirm={() => void handleConfirmAction()}
           onCancel={() => setPendingConfirm(null)}
         >
-          {pendingConfirm.type === 'delete' ? (
+          {confirmationChanged ? <p role="alert">{t('syncModal.endpointsChanged')}</p> : pendingConfirm.type === 'delete' ? (
             <div className="space-y-2">
               <p>
                 {t('sync.confirmDeleteBody', {
@@ -682,14 +695,14 @@ export function FileSyncView({
             (() => {
               const { srcPath, dstPath } = getDestinationInfo(pendingConfirm.item)
               const isMirror = pendingConfirm.item.mode === 'mirror'
-              const boundSrv = serverMap.get(pendingConfirm.item.serverId)
+              const endpoints = getSyncEndpoints(pendingConfirm.item)
               return (
                 <div className="space-y-3">
                   <div className="rounded-md border border-stroke-default bg-surface-base p-3 space-y-1.5 text-[12.5px]">
                     <div className="flex justify-between gap-2">
                       <span className="text-fg-secondary">{t('sync.confirmDevice')}</span>
                       <span className="font-medium text-fg-primary">
-                        {boundSrv ? getServerDisplayName(boundSrv) : pendingConfirm.item.serverId}
+                        {endpointLabel(endpoints.source)} → {endpointLabel(endpoints.target)}
                       </span>
                     </div>
                     <div className="flex justify-between gap-2">
@@ -701,7 +714,7 @@ export function FileSyncView({
                     <div className="flex justify-between gap-2">
                       <span className="text-fg-secondary">{t('sync.confirmDirection')}</span>
                       <span className="font-medium text-fg-primary">
-                        {pendingConfirm.item.direction === 'remote-to-local'
+                        {pendingConfirm.item.endpoints ? `${t('syncModal.source')} → ${t('syncModal.target')}` : pendingConfirm.item.direction === 'remote-to-local'
                           ? t('sync.dirR2L')
                           : t('sync.dirL2R')}
                       </span>
@@ -744,6 +757,7 @@ export function FileSyncView({
                     </div>
                   </div>
 
+                  {!isMirror && <p className="text-[12px] text-status-warning-fg">{t('syncModal.overwrite')}</p>}
                   {isMirror && (
                     <div className="flex items-start gap-2 px-3 py-2 rounded-md border border-status-warning-border bg-status-warning-bg text-[12px] text-status-warning-fg">
                       <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" strokeWidth={1.75} />

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="Release" src="https://img.shields.io/badge/release-v1.0.0-0F7B0F">
+  <img alt="Release candidate" src="https://img.shields.io/badge/candidate-v1.0.1-0F7B0F">
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0067C0?logo=windows&logoColor=white">
   <img alt="Electron" src="https://img.shields.io/badge/Electron-34-47848F?logo=electron&logoColor=white">
   <img alt="React" src="https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB">
@@ -21,16 +21,17 @@
 
 ## What NexTerm Does
 
-NexTerm brings local shells, WSL distributions and remote Linux / edge SSH devices into one clean workspace. It follows the Windows 11 Fluent look (light and dark themes follow the system), and keeps every device's connection, terminal and sync tasks independent of each other.
+NexTerm brings local shells, WSL distributions, SSH servers and Android devices into one workspace. It follows the Windows 11 Fluent look (light and dark themes follow the system), and keeps every device's connection, terminal and sync tasks independent of each other.
 
 > **Devices**
 
 ### 1. Device & Environment Management
 
-Local environments and SSH servers live in one overview. There is no global connection lock: devices stay online in parallel.
+Devices lists built-in environments, SSH servers and ADB devices in separate groups. Connections stay online in parallel.
 
 - **Built-in environments, zero config**: auto-discovers **PowerShell**, **PowerShell 7**, **CMD**, **Git Bash** and installed **WSL** distributions, with per-environment working-directory presets and menu visibility toggles.
 - **Multiple SSH servers online at once**: each server has its own connection lifecycle.
+- **Android over ADB**: in **NexTerm → Settings**, enable ADB. NexTerm looks for `adb.exe` in PATH and Android SDK Platform Tools locations. You can also enter or browse to the full path. Under **Devices → Managed Devices (ADB)**, refresh after connecting and authorizing the device.
 - **Primary / backup host failover**: default 3 s timeout per host, then automatic switch to the backup. Authentication tries the **private key first, then falls back to the password**. Passwords are encrypted locally with Windows DPAPI (`safeStorage`).
 - **LAN MAC-to-IP lookup**: finds a device whose DHCP address changed after a router reboot, using the ARP cache first and a LAN scan if needed. The MAC is saved with the server.
 
@@ -45,6 +46,7 @@ Local environments and SSH servers live in one overview. There is no global conn
 One terminal workspace built on `xterm.js`, `ssh2` and Windows ConPTY (`@lydell/node-pty`).
 
 - **Multi-select filter bar**: filter tabs across PowerShell, WSL and several SSH servers at once. Hidden tabs keep running in the background.
+- **ADB shells**: in **Terminal → New tab**, pick an online ADB device and then a working-directory preset or the default directory. Presets stay with the serial number when the device is offline. Reconnect from the interrupted tab to reopen its shell.
 - **Unified tab bar**: color-coded source badges, inline renaming, working-directory presets via `+ ▾`, and **Duplicate Tab** that inherits the live working directory.
 - **Ergonomics**: `Ctrl + Wheel` font zoom (`Ctrl + 0` resets) and a context menu: **Copy** / **Save as Quick Command** for a selection; **Paste** / **Select All** / **Clear** / **Reconnect** otherwise.
 
@@ -52,8 +54,8 @@ One terminal workspace built on `xterm.js`, `ssh2` and Windows ConPTY (`@lydell/
 
 A resizable slide-out drawer inside the terminal view, so you stop retyping long debug commands.
 
-- **Groups and scopes**: collapsible groups of multi-line commands, scoped **Global** or **per server**, tagged by environment type (`All / SSH / Local / WSL`). Groups matching the active terminal are highlighted.
-- **Line-by-line execution**: line endings adapt to the target shell (`\r` for PowerShell/CMD, `\n` for WSL/SSH/Git Bash). Run in the **current tab** (`▶`) or a **new tab** (`▶+`), with optional confirmation for risky scripts.
+- **Groups and scopes**: collapsible groups of multi-line commands, scoped **Global** or **per server**, tagged by environment type (`All / SSH / Local / WSL / ADB`). Commands can also override their group environment. Groups matching the active terminal are highlighted.
+- **Line-by-line execution**: line endings adapt to the target shell (`\r` for PowerShell/CMD, `\n` for WSL/SSH/Git Bash). Run in the **current tab** (`▶`) or a **new tab** (`▶+`), with optional confirmation. ADB-specific commands run in Android Shell. Sending a multi-line command stops if the session disconnects or changes.
 - **Import / export**: export selected groups as JSON and merge-import them on another machine.
 
 <p align="center">
@@ -64,11 +66,12 @@ A resizable slide-out drawer inside the terminal view, so you stop retyping long
 
 ### 4. Global File Sync
 
-Manage SFTP file and folder sync tasks for all servers in one view.
+In **File Sync → Add/Edit → Device pairing**, pick a local, SSH or ADB endpoint and path on each side.
 
+- **SSH ↔ local** supports the existing one-off and scheduled copy and mirror modes. Local → local, ADB ↔ local, SSH ↔ SSH and ADB ↔ SSH support one-time copy. Transfers between two remote endpoints stage files on the PC. ADB ↔ ADB is disabled in this candidate.
 - **Strict one-way `SRC → DST`**: **Copy** (overwrite same-name files, keep the rest) or **Mirror** (clear the target, then copy everything). One click flips the direction (`⇄`).
-- **Single-shot or continuous**: run once or poll at a custom interval. Both require confirmation that shows the exact destination path.
-- **Built-in safeguards**: high-risk targets are blocked (`C:\`, `D:\`, `C:\Users\*`, `/`, `/home`, `~`, …), overlapping target paths cannot run concurrently, and editing is locked while a task runs. A task **suspends when the connection drops and resumes after reconnecting**.
+- **Confirmation** shows both endpoints, full paths and overwrite risk. For the new one-time pairings, enter the full target path, including the file name when copying a single file.
+- **Built-in safeguards**: high-risk targets are blocked (`C:\`, `D:\`, `C:\Users\*`, `/`, `/home`, `~`, …), overlapping target paths cannot run concurrently, and editing is locked while a task runs. Existing SSH ↔ local tasks can suspend and resume after reconnecting. A failed one-time transfer can be started again after reviewing its result.
 - **Per-item gating and live logs**: an offline server only disables its own items. A collapsible log drawer filters by device and task.
 
 <p align="center">
@@ -88,7 +91,7 @@ Manage SFTP file and folder sync tasks for all servers in one view.
 ### Requirements
 
 - Windows 10 / 11 (x64)
-- Node.js 20 or later (LTS recommended)
+- Node.js 22.12+ in the 22.x line or Node.js 24 LTS
 - npm 10 or later
 
 The terminal uses `@lydell/node-pty`, which ships prebuilt Windows x64 binaries, so Visual Studio C++ Build Tools are not required.

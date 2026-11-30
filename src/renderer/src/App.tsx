@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react'
+import { adbTargetId } from '@shared/terminalCwd'
+import type { AdbSettings, AdbStatus } from '@shared/types'
 import type {
   QuickCommandGroup,
   QuickCommandImportPreview,
@@ -70,6 +72,27 @@ export default function App(): React.JSX.Element {
   // App Info modals
   const [aboutModalOpen, setAboutModalOpen] = useState(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
+  const [adb, setAdb] = useState<AdbStatus>({ enabled: false, manualPath: '', devices: [], refreshing: false })
+  useEffect(() => {
+    let active = true
+    let observed = false
+    const unsubscribe = window.api.onAdbStatusChanged((status) => {
+      observed = true
+      setAdb(status)
+    })
+    void window.api.getAdbStatus().then((status) => { if (active && !observed) setAdb(status) }).catch(console.error)
+    return () => { active = false; unsubscribe() }
+  }, [])
+  useEffect(() => {
+    if (wb.activeView === 'devices' && adb.executable) void window.api.refreshAdbDevices().catch(console.error)
+  }, [wb.activeView, adb.executable])
+
+  const saveAdbSettings = async (settings: AdbSettings) => {
+    try { await window.api.setAdbSettings(settings) } catch (error) { wb.addToast(String(error), 'danger') }
+  }
+  const detectAdb = async () => {
+    try { await window.api.detectAdb() } catch (error) { wb.addToast(String(error), 'danger') }
+  }
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false)
   const [changelogModalOpen, setChangelogModalOpen] = useState(false)
 
@@ -98,8 +121,14 @@ export default function App(): React.JSX.Element {
       name: e.name,
       kind: e.kind
     }))
-    return [...sshTargets, ...builtinTargets]
-  }, [wb.servers, wb.builtinEnvs])
+    const adbIds = new Set([
+      ...adb.devices.map(({ serial }) => adbTargetId(serial)),
+      ...wb.terminalPresets.map(({ serverId }) => serverId).filter((id) => id.startsWith('adb:')),
+      ...wb.allTerminalTabs.filter(({ sourceKind }) => sourceKind === 'adb').map(({ serverId }) => serverId)
+    ])
+    const adbTargets = [...adbIds].map((id): PresetTarget => ({ id, name: id.slice(4), kind: 'adb' }))
+    return [...sshTargets, ...builtinTargets, ...adbTargets]
+  }, [wb.servers, wb.builtinEnvs, wb.terminalPresets, wb.allTerminalTabs, adb.devices])
 
   const activeTargetSummary = useMemo<{ name?: string; hasTarget: boolean }>(() => {
     if (wb.activeTerminalTab) {
@@ -107,7 +136,7 @@ export default function App(): React.JSX.Element {
         const env = wb.builtinEnvs.find((e) => e.id === wb.activeTerminalTab?.serverId)
         return {
           name: env ? `${env.name} · ${wb.activeTerminalTab.title}` : wb.activeTerminalTab.title,
-          hasTarget: wb.activeTerminalTab.status !== 'exited'
+          hasTarget: wb.activeTerminalTab.status === 'running'
         }
       }
       if (wb.serverStatuses[wb.activeTerminalTab.serverId]?.state === 'connected') {
@@ -151,7 +180,7 @@ export default function App(): React.JSX.Element {
 
       // Ctrl + N: Add sync item when on sync view
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
-        if (!isInputFocused && wb.activeView === 'sync' && wb.servers.length > 0) {
+        if (!isInputFocused && wb.activeView === 'sync') {
           e.preventDefault()
           setEditingSyncItem(null)
           setSyncDefaultServerId(undefined)
@@ -163,6 +192,12 @@ export default function App(): React.JSX.Element {
       // Ctrl + Shift + T: New terminal tab on active target (built-in or online SSH)
       if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 't') {
         const activeTab = wb.activeTerminalTab
+        if (activeTab?.sourceKind === 'adb') {
+          e.preventDefault()
+          wb.setActiveView('terminal')
+          window.requestAnimationFrame(() => document.getElementById('nexterm-new-terminal')?.click())
+          return
+        }
         const targetId =
           activeTab &&
           (activeTab.sourceKind !== 'ssh' ||
@@ -256,7 +291,9 @@ export default function App(): React.JSX.Element {
         onResetFontSize={wb.resetTerminalFontSize}
         onToggleAlwaysOnTop={() => void wb.toggleAlwaysOnTop()}
         onOpenAbout={() => setAboutModalOpen(true)}
-        onCheckUpdate={() => wb.addToast(translate(wb.language, 'toast.latestVersion'), 'info')}
+        onCheckUpdate={() => void window.api.getEnvInfo().then(({ appVersion }) =>
+          wb.addToast(translate(wb.language, 'toast.currentVersion', { version: appVersion }), 'info')
+        ).catch(console.error)}
         onOpenSettings={() => setSettingsModalOpen(true)}
         onOpenShortcuts={() => setShortcutsModalOpen(true)}
         onOpenChangelog={() => setChangelogModalOpen(true)}
@@ -285,6 +322,8 @@ export default function App(): React.JSX.Element {
           {/* 1. Devices View */}
           <div className={wb.activeView === 'devices' ? 'h-full' : 'hidden h-full'}>
             <DevicesView
+              adb={adb}
+              onRefreshAdb={() => void window.api.refreshAdbDevices().catch(console.error)}
               servers={wb.servers}
               builtinEnvs={wb.builtinEnvs}
               serverStatuses={wb.serverStatuses}
@@ -312,6 +351,7 @@ export default function App(): React.JSX.Element {
           {/* 2. Global File Sync View */}
           <div className={wb.activeView === 'sync' ? 'h-full' : 'hidden h-full'}>
             <FileSyncView
+              adb={adb}
               servers={wb.servers}
               serverStatuses={wb.serverStatuses}
               syncItems={wb.syncItems}
@@ -338,7 +378,6 @@ export default function App(): React.JSX.Element {
               onOpenLocalFolder={wb.openLocalFolder}
               onClearLogs={wb.clearServerLogs}
               onConnectServer={(id) => void wb.connectServer(id)}
-              onNavigateDevices={() => wb.setActiveView('devices')}
             />
           </div>
 
@@ -385,6 +424,7 @@ export default function App(): React.JSX.Element {
 
             <div className="flex-1 min-w-0 h-full">
               <TerminalView
+                adb={adb}
                 visible={wb.activeView === 'terminal'}
                 servers={wb.servers}
                 builtinEnvs={wb.builtinEnvs}
@@ -437,6 +477,7 @@ export default function App(): React.JSX.Element {
 
       {/* Add / Edit Sync Item Modal */}
       <SyncItemModal
+        adb={adb}
         open={syncModalOpen}
         servers={wb.servers}
         defaultServerId={syncDefaultServerId}
@@ -501,6 +542,9 @@ export default function App(): React.JSX.Element {
       {/* App Info Modals */}
       <AboutModal open={aboutModalOpen} onClose={() => setAboutModalOpen(false)} />
       <SettingsModal
+        adb={adb}
+        onSetAdb={saveAdbSettings}
+        onDetectAdb={detectAdb}
         open={settingsModalOpen}
         theme={wb.theme}
         onSetTheme={(t) => void wb.setTheme(t)}

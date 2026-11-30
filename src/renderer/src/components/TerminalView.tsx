@@ -24,6 +24,7 @@ import {
   Zap
 } from 'lucide-react'
 import type {
+  AdbStatus,
   BuiltinEnvInfo,
   CreateTerminalTabInput,
   ServerProfile,
@@ -330,6 +331,7 @@ function XtermPane({
 }
 
 interface TerminalViewProps {
+  adb: AdbStatus
   visible: boolean
   servers: ServerProfile[]
   builtinEnvs: BuiltinEnvInfo[]
@@ -377,6 +379,7 @@ interface CanvasContextMenuState {
 }
 
 export function TerminalView({
+  adb,
   visible,
   servers,
   builtinEnvs,
@@ -422,6 +425,8 @@ export function TerminalView({
   const renameInputRef = useRef<HTMLInputElement>(null)
 
   const [newMenuPos, setNewMenuPos] = useState<{ top: number; left: number } | null>(null)
+  const [adbMenuSerial, setAdbMenuSerial] = useState<string | null>(null)
+  const onlineAdb = adb.executable ? adb.devices.filter(({ state }) => state === 'device') : []
   const newBtnRef = useRef<HTMLButtonElement>(null)
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
@@ -536,6 +541,7 @@ export function TerminalView({
     if (!rect) return
     const menuWidth = 288
     const left = Math.min(rect.left, window.innerWidth - menuWidth - 12)
+    setAdbMenuSerial(null)
     setNewMenuPos({ top: rect.bottom + 4, left: Math.max(8, left) })
   }
 
@@ -606,7 +612,7 @@ export function TerminalView({
   const isActiveTabBuiltinExited = Boolean(
     activeTab && activeTab.sourceKind !== 'ssh' && activeTab.status === 'exited'
   )
-  const hasAnyAvailableTarget = visibleBuiltinEnvs.length > 0 || onlineServers.length > 0
+  const hasAnyAvailableTarget = visibleBuiltinEnvs.length > 0 || onlineServers.length > 0 || onlineAdb.length > 0
 
   return (
     <div
@@ -657,6 +663,13 @@ export function TerminalView({
               <span className="font-mono-num text-[10.5px] opacity-80">{allTabs.length}</span>
             </button>
 
+          {(adb.executable || allTabs.some((tab) => tab.sourceKind === 'adb')) && (
+            <button type="button" onClick={() => onToggleFilter('adb:')}
+              aria-pressed={filterIds.includes('adb:')}
+              className={`h-[24px] px-2 rounded-md border shrink-0 text-[11.5px] ${filterIds.includes('adb:') ? 'bg-accent-soft text-accent border-accent/40' : 'bg-surface-card border-stroke-default'}`}>
+              ADB {allTabs.filter((tab) => tab.sourceKind === 'adb').length}
+            </button>
+          )}
           {visibleBuiltinEnvs.map((env) => {
             const isSelected = filterIds.includes(env.id)
             const count = tabCountByServer.get(env.id) ?? 0
@@ -751,7 +764,7 @@ export function TerminalView({
               const srvState = serverStatuses[tab.serverId]?.state ?? 'disconnected'
 
               const badgeLabel =
-                tab.sourceKind === 'local'
+                tab.sourceKind === 'adb' ? `ADB · ${tab.serverId.slice(4)}` : tab.sourceKind === 'local'
                   ? getLocalShortBadge(tab.serverId, builtinEnv?.name)
                   : tab.sourceKind === 'wsl'
                     ? getWslShortBadge(tab.serverId, builtinEnv?.name)
@@ -853,6 +866,7 @@ export function TerminalView({
           {/* Single "+ ▾" New Terminal Menu Button (OUTSIDE overflow-x-auto!) */}
           <button
             ref={newBtnRef}
+              id="nexterm-new-terminal"
             type="button"
             onClick={handleOpenNewMenu}
             title={t('terminal.newTabTitle')}
@@ -893,6 +907,14 @@ export function TerminalView({
           )}
 
           {/* Per-tab Built-in Exited Banner */}
+          {activeTab?.sourceKind === 'adb' && activeTab.status === 'interrupted' && (
+            <div className="flex items-center justify-between gap-3 px-3 py-2 bg-status-warning-bg text-status-warning-fg text-[12px]">
+              <span>{t('adb.interrupted', { name: activeTab.serverId.slice(4) })}</span>
+              <button type="button" className="underline disabled:opacity-50"
+                disabled={!onlineAdb.some(({ serial }) => serial === activeTab.serverId.slice(4))}
+                onClick={() => void onReconnectTab(activeTab.id)}>{t('terminal.ctxReconnect')}</button>
+            </div>
+          )}
           {isActiveTabBuiltinExited && activeTab && (
             <div className="shrink-0 z-10 px-3.5 py-1.5 border-b border-stroke-default bg-surface-card text-fg-secondary text-[12px] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 min-w-0">
@@ -963,7 +985,7 @@ export function TerminalView({
               const isTabDimmed =
                 tab.sourceKind === 'ssh'
                   ? (serverStatuses[tab.serverId]?.state ?? 'disconnected') !== 'connected'
-                  : tab.status === 'exited'
+                  : tab.status !== 'running'
               return (
                 <XtermPane
                   key={tab.id}
@@ -1001,6 +1023,39 @@ export function TerminalView({
             className="fixed z-50 w-[288px] max-h-[440px] flex flex-col rounded-lg border border-stroke-default bg-surface-card shadow-fluent-dialog overflow-hidden"
           >
             <div className="flex-1 overflow-y-auto py-1">
+              {adbMenuSerial ? (
+                <div className="pb-1">
+                  <button type="button" onClick={() => setAdbMenuSerial(null)}
+                    className="w-full px-3 py-1 text-left text-accent text-[12px]">← ADB</button>
+                  <div className="px-3 py-1 text-[11px] font-semibold text-fg-muted">
+                    {t('adb.selectPath', { name: adbMenuSerial })}
+                  </div>
+                  {[...(presetsByTarget.get(`adb:${adbMenuSerial}`) ?? []), null].map((preset) => (
+                    <button key={preset?.id ?? 'default'} type="button"
+                      className="w-full px-3 py-1.5 text-left text-[12px] hover:bg-surface-subtle"
+                      onClick={() => {
+                        setNewMenuPos(null)
+                        void onCreateTab({
+                          serverId: `adb:${adbMenuSerial}`, sourceKind: 'adb',
+                          presetId: preset?.id, title: adbMenuSerial
+                        })
+                      }}>
+                      {preset?.name ?? t('terminal.newMenuDefaultDir')}{preset?.isDefault ? ' ★' : ''}
+                    </button>
+                  ))}
+                </div>
+              ) : <>
+              {onlineAdb.length > 0 && (
+                <div className="pb-1">
+                  <div className="px-3 py-1 text-[11px] font-semibold text-fg-muted">ADB</div>
+                  {onlineAdb.map(({ serial }) => (
+                    <button key={serial} type="button" onClick={() => setAdbMenuSerial(serial)}
+                      className="w-full px-3 py-1.5 text-left text-[12px] hover:bg-surface-subtle flex justify-between">
+                      <span>{serial}</span><span aria-hidden="true">›</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {/* Group 1: Built-in Environments (visibleInTerminal === true) */}
               {visibleBuiltinEnvs.length > 0 && (
                 <div className="pb-1">
@@ -1173,6 +1228,7 @@ export function TerminalView({
                   })
                 )}
               </div>
+              </>}
             </div>
 
             {/* Footer: Serial placeholder + Manage Presets */}

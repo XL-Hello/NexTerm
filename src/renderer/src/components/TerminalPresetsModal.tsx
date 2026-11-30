@@ -7,7 +7,7 @@ import { useI18n } from '../i18n'
 export interface PresetTarget {
   id: string
   name: string
-  kind: 'ssh' | 'local' | 'wsl'
+  kind: 'ssh' | 'local' | 'wsl' | 'adb'
 }
 
 interface TerminalPresetsModalProps {
@@ -205,7 +205,7 @@ export function TerminalPresetsModal({
                     ? `[${t('devices.sshBadge')}]`
                     : target.kind === 'wsl'
                       ? `[${t('devices.wslBadge')}]`
-                      : `[${t('devices.localBadge')}]`
+                      : target.kind === 'adb' ? '[ADB]' : `[${t('devices.localBadge')}]`
                 return (
                   <option key={target.id} value={target.id}>
                     {badge} {target.name}

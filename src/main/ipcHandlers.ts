@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import { Client as SshClient } from 'ssh2'
 import type {
   ActionResult,
+  AdbSettings,
   AppEnvInfo,
   AppLanguage,
   CreateTerminalTabInput,
@@ -31,6 +32,7 @@ import type {
   ThemeMode
 } from '@shared/types'
 import { validateQuickCommandsExportFile } from '@shared/quickCommandUtils'
+import type { AdbService } from './services/adbService'
 import type { BuiltinEnvService } from './services/builtinEnvService'
 import type { ConfigStore } from './services/configStore'
 import type { MacLookupService } from './services/macLookupService'
@@ -40,6 +42,7 @@ import type { TerminalManager } from './services/terminalManager'
 
 export interface IpcDependencies {
   configStore: ConfigStore
+  adbService: AdbService
   sshManager: SshSessionManager
   syncEngine: SyncEngine
   terminalManager: TerminalManager
@@ -60,6 +63,7 @@ function broadcast(channel: string, payload: unknown): void {
 export function registerIpcHandlers(deps: IpcDependencies): void {
   const {
     configStore,
+    adbService,
     sshManager,
     syncEngine,
     terminalManager,
@@ -95,9 +99,20 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     broadcast('event:macLookupProgress', progress)
   })
 
+  adbService.on('status', (status) => broadcast('event:adbStatusChanged', status))
+  ipcMain.handle('adb:getStatus', () => adbService.getStatus())
+  ipcMain.handle('adb:detect', () => adbService.detect())
+  ipcMain.handle('adb:refresh', () => adbService.refreshDevices())
+  ipcMain.handle('adb:setSettings', (_event, settings: AdbSettings) => {
+    const next = { enabled: settings.enabled === true, manualPath: settings.manualPath.trim() }
+    configStore.setAdbSettings(next)
+    return adbService.setSettings(next)
+  })
+
   // App / Environment / Config
   ipcMain.handle('app:getEnvInfo', (): AppEnvInfo => {
     return {
+      appVersion: app.getVersion(),
       platform: process.platform,
       electronVersion: process.versions.electron,
       nodeVersion: process.versions.node,
@@ -449,8 +464,8 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     }
   )
 
-  ipcMain.handle('terminal:write', (_event, tabId: string, data: string) => {
-    terminalManager.write(tabId, data)
+  ipcMain.handle('terminal:write', (_event, tabId: string, data: string, sessionId?: string) => {
+    return sessionId ? terminalManager.writeCommand(tabId, data, sessionId) : terminalManager.write(tabId, data)
   })
 
   ipcMain.handle('terminal:resize', (_event, tabId: string, cols: number, rows: number) => {
