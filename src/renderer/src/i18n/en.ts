@@ -128,7 +128,7 @@ export const en = {
   'settings.alwaysOnTop': 'Always on Top',
   'settings.alwaysOnTopDesc': 'Keep NexTerm above other windows while debugging devices.',
   'settings.configDir': 'Local Configuration Directory',
-  'settings.configDirDesc': 'Stores servers, sync items, presets, quick commands, and DPAPI-encrypted secrets.',
+  'settings.configDirDesc': 'Stores servers, sync items, presets, and quick commands (passwords are stored in the OS credential store).',
   'settings.openFolder': 'Open Folder',
   'shortcuts.title': 'Keyboard Shortcuts',
   'shortcuts.colKey': 'Shortcut',
@@ -181,7 +181,7 @@ export const en = {
   'devices.deleteTitle': 'Delete SSH Server',
   'devices.deleteConfirmLead': 'Are you sure you want to delete server "{name}"',
   'devices.deleteConfirmNote':
-    'Active connections will be closed and DPAPI-encrypted passwords, sync items, terminal presets, and server-scoped quick commands for this server will be removed (no local or remote files are deleted).',
+    'Active connections will be closed and saved credentials, sync items, terminal presets, and server-scoped quick commands for this server will be removed (no local or remote files are deleted).',
 
   // Server Modal
   'serverModal.addTitle': 'Add SSH Server',
@@ -218,7 +218,7 @@ export const en = {
   'serverModal.passwordInputPlaceholder': 'Enter SSH password',
   'serverModal.showPassword': 'Show password',
   'serverModal.hidePassword': 'Hide password',
-  'serverModal.rememberPassword': 'Remember password (Windows DPAPI encrypted)',
+  'serverModal.rememberPassword': 'Remember password (OS credential store)',
   'serverModal.clearSavedPassword': 'Clear saved password',
   'serverModal.willClearPassword': 'Saved password will be cleared on save',
   'serverModal.saveBtn': 'Save Configuration',

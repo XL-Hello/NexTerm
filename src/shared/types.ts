@@ -307,10 +307,10 @@ export interface QuickCommandImportResult {
 
 export interface AppEnvInfo {
   appVersion: string
-  platform: NodeJS.Platform
-  electronVersion: string
-  nodeVersion: string
-  ssh2Available: boolean
+  platform: string
+  tauriVersion: string
+  backendRuntime: string
+  sshEngine: string
 }
 
 export interface PickLocalPathOptions {

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
   Check,
+  Copy,
   FolderSync,
   History,
   Info,
   Keyboard,
   LogOut,
+  Minus,
   PanelBottom,
   PanelLeft,
   PanelLeftClose,
@@ -13,7 +16,9 @@ import {
   RefreshCw,
   RotateCcw,
   Settings,
+  Square,
   Terminal,
+  X,
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
@@ -120,7 +125,30 @@ export function TopBar({
 }: TopBarProps): React.JSX.Element {
   const { t } = useI18n()
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
+  const [isMaximized, setIsMaximized] = useState(false)
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.userAgent)
   const menuBarRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined
+    try {
+      const win = getCurrentWindow()
+      void win.isMaximized().then(setIsMaximized).catch(() => {})
+      void win
+        .onResized(() => {
+          void win.isMaximized().then(setIsMaximized).catch(() => {})
+        })
+        .then((fn) => {
+          unlisten = fn
+        })
+        .catch(() => {})
+    } catch {
+      // Ignore outside Tauri runtime (e.g. browser preview)
+    }
+    return () => {
+      unlisten?.()
+    }
+  }, [])
 
   useEffect(() => {
     if (!openMenu) return
@@ -148,7 +176,12 @@ export function TopBar({
   }
 
   return (
-    <header className="app-drag-region h-[38px] shrink-0 flex items-center justify-between gap-3 pl-2.5 pr-[138px] bg-surface-base border-b border-stroke-default select-none">
+    <header
+      data-tauri-drag-region
+      className={`app-drag-region h-[38px] shrink-0 flex items-center justify-between gap-3 ${
+        isMac ? 'pl-[76px] pr-2.5' : 'pl-2.5 pr-0'
+      } bg-surface-base border-b border-stroke-default select-none`}
+    >
       {/* Left: Compact 18x18 App Icon + Global Menu Bar (no duplicate brand text per FR-06) */}
       <div className="app-no-drag flex items-center gap-0.5 min-w-0" ref={menuBarRef}>
         <div
@@ -344,7 +377,7 @@ export function TopBar({
           </button>
         </div>
 
-        {/* Pin Window Caption Button (matches Windows 11 46x38 titleBarOverlay cadence) */}
+        {/* Pin Window Caption Button (matches Windows 11 46x38 cadence) */}
         <button
           type="button"
           onClick={onToggleAlwaysOnTop}
@@ -359,6 +392,42 @@ export function TopBar({
         >
           <Pin className="h-[14px] w-[14px]" strokeWidth={alwaysOnTop ? 2.25 : 1.75} />
         </button>
+
+        {!isMac && (
+          <>
+            <button
+              type="button"
+              onClick={() => void getCurrentWindow().minimize()}
+              aria-label="Minimize"
+              title="Minimize"
+              className="h-full w-[46px] inline-flex items-center justify-center text-fg-secondary hover:bg-surface-subtle hover:text-fg-primary transition-colors"
+            >
+              <Minus className="h-[14px] w-[14px]" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void getCurrentWindow().toggleMaximize()}
+              aria-label={isMaximized ? 'Restore' : 'Maximize'}
+              title={isMaximized ? 'Restore' : 'Maximize'}
+              className="h-full w-[46px] inline-flex items-center justify-center text-fg-secondary hover:bg-surface-subtle hover:text-fg-primary transition-colors"
+            >
+              {isMaximized ? (
+                <Copy className="h-[12px] w-[12px]" strokeWidth={1.75} />
+              ) : (
+                <Square className="h-[12px] w-[12px]" strokeWidth={1.75} />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void getCurrentWindow().close()}
+              aria-label="Close"
+              title="Close"
+              className="h-full w-[46px] inline-flex items-center justify-center text-fg-secondary hover:bg-[#c42b1c] hover:text-white transition-colors"
+            >
+              <X className="h-[15px] w-[15px]" strokeWidth={1.75} />
+            </button>
+          </>
+        )}
       </div>
     </header>
   )

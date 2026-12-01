@@ -1,7 +1,10 @@
-# Dependencies & build artifacts
+# Dependencies
 node_modules/
-out/
-dist/
+
+# Build intermediates & release outputs (top-level directories)
+build/
+release/
+src/tauri/gen/
 *.tsbuildinfo
 
 # Internal product definitions, specs & local scratch demos (excluded from GitHub release)
@@ -13,7 +16,6 @@ demo/
 .env.*
 .npmrc
 nexterm-config.json
-nexterm-secrets.json
 *.key
 *.pem
 *.ppk

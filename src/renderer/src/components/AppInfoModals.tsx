@@ -140,30 +140,34 @@ export function AboutModal({
         <div className="rounded-md border border-stroke-default bg-surface-base p-3 space-y-1.5 text-[12px]">
           <div className="flex justify-between gap-2">
             <span className="text-fg-secondary">{t('about.version')}</span>
-            <span className="font-mono-num text-fg-primary">v1.0.4</span>
+            <span className="font-mono-num text-fg-primary">
+              {envInfo?.appVersion ? 'v' + envInfo.appVersion : '—'}
+            </span>
           </div>
           <div className="flex justify-between gap-2">
             <span className="text-fg-secondary">{t('about.platform')}</span>
             <span className="font-mono-num text-fg-primary">{envInfo?.platform ?? 'win32'}</span>
           </div>
           <div className="flex justify-between gap-2">
-            <span className="text-fg-secondary">Electron</span>
+            <span className="text-fg-secondary">Runtime</span>
             <span className="font-mono-num text-fg-primary">
-              {envInfo?.electronVersion ?? '—'}
+              {envInfo?.tauriVersion ?? '—'}
             </span>
           </div>
           <div className="flex justify-between gap-2">
-            <span className="text-fg-secondary">Node.js</span>
-            <span className="font-mono-num text-fg-primary">{envInfo?.nodeVersion ?? '—'}</span>
+            <span className="text-fg-secondary">Backend</span>
+            <span className="font-mono-num text-fg-primary">
+              {envInfo?.backendRuntime ?? '—'}
+            </span>
           </div>
           <div className="flex justify-between gap-2">
-            <span className="text-fg-secondary">SSH2</span>
+            <span className="text-fg-secondary">SSH Engine</span>
             <span
               className={`font-mono-num font-medium ${
-                envInfo?.ssh2Available ? 'text-status-success-fg' : 'text-fg-muted'
+                envInfo?.sshEngine ? 'text-status-success-fg' : 'text-fg-muted'
               }`}
             >
-              {envInfo ? (envInfo.ssh2Available ? t('devices.ready') : '—') : '...'}
+              {envInfo?.sshEngine ?? '...'}
             </span>
           </div>
         </div>
@@ -385,7 +389,7 @@ const CHANGELOG_VERSIONS_EN = [
     version: 'v1.0.4',
     title: 'Native Local/WSL Terminals, Integrated Title Bar & Multi-Language',
     highlights: [
-      'Added native Windows ConPTY (node-pty) support for local shells (PowerShell, PowerShell 7, CMD, Git Bash) and installed WSL distributions without requiring an SSH connection.',
+      'Added native Windows ConPTY (portable-pty) support for local shells (PowerShell, PowerShell 7, CMD, Git Bash) and installed WSL distributions without requiring an SSH connection.',
       'Differentiated working directory presets by environment type (folder picker for local Windows paths, Linux paths for WSL/SSH) with automatic fallback warnings.',
       'Activated built-in environment multi-select filtering and "+ ▾" menu launching, color-coded source badges, in-place process restart, and CWD-inheriting tab duplication via OSC 7 / 9;9.',
       'Unified single-row Fluent title bar, moved Quick Commands into the Terminal top bar, added target-environment group highlighting, and introduced live English / Simplified Chinese switching.'
@@ -422,7 +426,7 @@ const CHANGELOG_VERSIONS_EN = [
     version: 'v1.0.0',
     title: 'Initial Release Baseline',
     highlights: [
-      'Windows 11 Fluent Light/Dark themes, primary/backup IP failover, and Windows DPAPI password encryption.',
+      'Windows 11 Fluent Light/Dark themes, primary/backup IP failover, and OS credential store password encryption.',
       'Unidirectional SFTP single & continuous sync with Mirror high-risk path hard-blocking and live log streaming.',
       'Multi-tab xterm.js SSH interactive terminal with working directory presets.'
     ]
@@ -434,7 +438,7 @@ const CHANGELOG_VERSIONS_ZH = [
     version: 'v1.0.4',
     title: '本机终端与 WSL 真实 PTY 接入、一体化标题栏与多语言',
     highlights: [
-      '正式接入 Windows ConPTY（node-pty）真实本地终端与 WSL 发行版终端，支持 PowerShell、PowerShell 7、CMD、Git Bash 及已安装的 WSL 发行版，免 SSH 连接即开即用。',
+      '正式接入 Windows ConPTY（portable-pty）真实本地终端与 WSL 发行版终端，支持 PowerShell、PowerShell 7、CMD、Git Bash 及已安装的 WSL 发行版，免 SSH 连接即开即用。',
       '内置环境路径预设支持按环境类型区分输入（本机路径支持「浏览...」系统文件夹选择器，WSL 支持 Linux 路径），启动目录不存在时自动回退并提示。',
       '交互终端筛选条与「+ ▾」菜单全面激活内置环境多选筛选与直连新建；标签微标按来源区分色彩，支持右键按 OSC 7 / 9;9 实时 CWD 复制标签与一键原地重启。',
       '优化单行一体化标题栏，将快捷命令入口整合至交互终端顶部并支持适用环境自动高亮，新增 English / 简体中文热切换。'
@@ -471,7 +475,7 @@ const CHANGELOG_VERSIONS_ZH = [
     version: 'v1.0.0',
     title: '初始版本基线',
     highlights: [
-      'Windows 11 原生 Fluent 浅/深双主题，支持主/备 IP 3 秒容灾连接与 Windows DPAPI 密码加密。',
+      'Windows 11 原生 Fluent 浅/深双主题，支持主/备 IP 3 秒容灾连接与系统凭据库密码加密。',
       '支持单次同步与持续定时同步、完全同步（镜像）高危路径硬拦截与实时日志流。',
       '基于 xterm.js 的多标签 SSH 交互终端与工作路径预设管理。'
     ]

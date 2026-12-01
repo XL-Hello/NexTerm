@@ -7,9 +7,10 @@
 </p>
 
 <p align="center">
-  <img alt="Release candidate" src="https://img.shields.io/badge/candidate-v1.0.1-0F7B0F">
+  <img alt="Release candidate" src="https://img.shields.io/badge/version-v1.0.2-0F7B0F">
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0067C0?logo=windows&logoColor=white">
-  <img alt="Electron" src="https://img.shields.io/badge/Electron-34-47848F?logo=electron&logoColor=white">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.77%2B-DEA584?logo=rust&logoColor=black">
   <img alt="React" src="https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue"></a>
@@ -32,7 +33,7 @@ Devices lists built-in environments, SSH servers and ADB devices in separate gro
 - **Built-in environments, zero config**: auto-discovers **PowerShell**, **PowerShell 7**, **CMD**, **Git Bash** and installed **WSL** distributions, with per-environment working-directory presets and menu visibility toggles.
 - **Multiple SSH servers online at once**: each server has its own connection lifecycle.
 - **Android over ADB**: in **NexTerm → Settings**, enable ADB. NexTerm looks for `adb.exe` in PATH and Android SDK Platform Tools locations. You can also enter or browse to the full path. Under **Devices → Managed Devices (ADB)**, refresh after connecting and authorizing the device.
-- **Primary / backup host failover**: default 3 s timeout per host, then automatic switch to the backup. Authentication tries the **private key first, then falls back to the password**. Passwords are encrypted locally with Windows DPAPI (`safeStorage`).
+- **Primary / backup host failover**: default 3 s timeout per host, then automatic switch to the backup. Authentication tries the **private key first, then falls back to the password**. Passwords are stored securely in the OS credential store (`keyring`).
 - **LAN MAC-to-IP lookup**: finds a device whose DHCP address changed after a router reboot, using the ARP cache first and a LAN scan if needed. The MAC is saved with the server.
 
 <p align="center">
@@ -43,7 +44,7 @@ Devices lists built-in environments, SSH servers and ADB devices in separate gro
 
 ### 2. Multi-Endpoint Terminal
 
-One terminal workspace built on `xterm.js`, `ssh2` and Windows ConPTY (`@lydell/node-pty`).
+One terminal workspace built on `xterm.js`, `russh` and Windows ConPTY (`portable-pty`).
 
 - **Multi-select filter bar**: filter tabs across PowerShell, WSL and several SSH servers at once. Hidden tabs keep running in the background.
 - **ADB shells**: in **Terminal → New tab**, pick an online ADB device and then a working-directory preset or the default directory. Presets stay with the serial number when the device is offline. Reconnect from the interrupted tab to reopen its shell.
@@ -90,63 +91,54 @@ In **File Sync → Add/Edit → Device pairing**, pick a local, SSH or ADB endpo
 
 ### Requirements
 
-- Windows 10 / 11 (x64)
-- Node.js 22.12+ in the 22.x line or Node.js 24 LTS
-- npm 10 or later
-
-The terminal uses `@lydell/node-pty`, which ships prebuilt Windows x64 binaries, so Visual Studio C++ Build Tools are not required.
+- Windows 10 / 11 (x64) with Microsoft Edge WebView2
+- Node.js 22+ and npm 10+
+- Rust 1.77.2+ (`rustup`) and Visual Studio C++ Build Tools (MSVC)
 
 ### Run, test and package
 
 ```powershell
-# Install dependencies
+# Install frontend dependencies
 npm install
 
-# Start in development mode
+# Start Tauri 2 in development mode
 npm run dev
 
-# Type-check and build production bundles
+# Type-check, build frontend, bundle Tauri 2 desktop app, and collect outputs into release/
+# (e.g. release/NexTerm-1.0.2-portable.exe)
 npm run build
 
-# Run the tests
-npx vitest run
+# Run frontend unit tests
+npm test
 
-# Package a Windows x64 portable executable (output in dist/)
-npm run build:win
+# Run Rust backend unit tests
+cargo test --manifest-path src/tauri/Cargo.toml
 ```
-
-> [!NOTE]
-> **npm 12+**: `package.json` already approves the install scripts of `electron` and `esbuild` (`allowScripts`). If `npm run dev` still reports `Error: Electron uninstall`, run `npm install-scripts approve electron esbuild`, then `npm rebuild electron esbuild`.
-
-> [!TIP]
-> **Slow Electron download (e.g. in China)**: create a local `.npmrc` (git-ignored) with
-> ```ini
-> electron_mirror=https://npmmirror.com/mirrors/electron/
-> electron_builder_binaries_mirror=https://npmmirror.com/mirrors/electron-builder-binaries/
-> ```
 
 ## Project Structure
 
 ```text
 .
-├── assets/screenshots/       # README screenshots
+├── .cargo/config.toml        # Redirects Cargo build artifacts to build/cargo/
+├── assets/                   # App icon (ICON.png) and README screenshots
+├── config/                   # Vite, Vitest, and TypeScript configuration files
+├── scripts/                  # Tauri runner & release artifact collection scripts
 ├── src/
-│   ├── main/                 # Electron main process, IPC handlers
-│   │   └── services/         # SSH sessions, sync engine, terminals, MAC lookup, config store
-│   ├── preload/              # Typed contextBridge API
-│   ├── renderer/             # React 19 + Tailwind CSS v4 UI and i18n
-│   └── shared/               # Shared types, path safety, CWD and quick-command utilities
+│   ├── renderer/             # React 19 + Tailwind CSS v4 UI, i18n, and Tauri API bridge
+│   ├── shared/               # Shared types, path safety, CWD and quick-command utilities
+│   └── tauri/                # Rust backend, Tauri 2 commands, models, services & icons
 ├── tests/                    # Vitest suites
-├── electron.vite.config.ts   # electron-vite build configuration
-└── package.json              # Scripts, dependencies, electron-builder config
+├── build/                    # (git-ignored) Build intermediates (build/web/, build/cargo/)
+├── release/                  # (git-ignored) Final release outputs (NexTerm-<ver>-portable.exe)
+└── package.json              # Scripts and frontend dependencies
 ```
 
 ## Tech Stack
 
-- [Electron](https://www.electronjs.org/): desktop runtime
+- [Tauri 2](https://v2.tauri.app/) & [Rust](https://www.rust-lang.org/): desktop runtime and native backend
 - [React](https://react.dev/), [TypeScript](https://www.typescriptlang.org/) and [Tailwind CSS](https://tailwindcss.com/): UI
-- [xterm.js](https://xtermjs.org/), [ssh2](https://github.com/mscdex/ssh2) and [node-pty](https://github.com/lydell/node-pty): terminals and SSH/SFTP
-- [electron-vite](https://electron-vite.org/) and [Vitest](https://vitest.dev/): build and tests
+- [xterm.js](https://xtermjs.org/), [russh](https://github.com/Eugeny/russh) / `russh-sftp` and [portable-pty](https://crates.io/crates/portable-pty): terminals and SSH/SFTP
+- [Vite](https://vite.dev/), [Vitest](https://vitest.dev/) and Cargo: build and tests
 
 ## License
 

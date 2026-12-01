@@ -278,7 +278,7 @@ pre,
   overflow-y: auto !important;
 }
 
-/* Integrated Electron frameless titlebar drag regions (FR-06) */
+/* Integrated Tauri frameless titlebar drag regions (FR-06) */
 .app-drag-region {
   -webkit-app-region: drag;
 }

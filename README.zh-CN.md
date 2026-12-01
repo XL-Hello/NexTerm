@@ -7,9 +7,10 @@
 </p>
 
 <p align="center">
-  <img alt="候选版本" src="https://img.shields.io/badge/candidate-v1.0.1-0F7B0F">
+  <img alt="版本" src="https://img.shields.io/badge/version-v1.0.2-0F7B0F">
   <img alt="支持 Windows" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0067C0?logo=windows&logoColor=white">
-  <img alt="Electron" src="https://img.shields.io/badge/Electron-34-47848F?logo=electron&logoColor=white">
+  <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.77%2B-DEA584?logo=rust&logoColor=black">
   <img alt="React" src="https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB">
   <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white">
   <a href="LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-blue"></a>
@@ -32,7 +33,7 @@ NexTerm 在同一个工作区管理本机终端、WSL、SSH 服务器和 Android
 - **内置环境免配置**：自动识别 **PowerShell**、**PowerShell 7**、**CMD**、**Git Bash** 与已安装的 **WSL** 发行版，可为每个环境设置常用工作路径预设和菜单显隐。
 - **多服务器并行在线**：每台 SSH 服务器拥有独立的连接生命周期。
 - **通过 ADB 接入 Android**。在「NexTerm → 全局设置」开启 ADB，可从 PATH 和 Android SDK Platform Tools 位置自动检测，也可手动输入或选择 `adb.exe` 的完整路径。连接并授权设备后，在「设备管理 → 受管设备(ADB)」刷新列表。
-- **主/备主机容灾**：单个地址默认 3 秒超时，失败后自动切换到备用地址。认证**优先使用私钥，失败后自动降级为密码**。密码通过 Windows DPAPI（`safeStorage`）在本机加密保存。
+- **主/备主机容灾**：单个地址默认 3 秒超时，失败后自动切换到备用地址。认证**优先使用私钥，失败后自动降级为密码**。密码通过系统凭据库（`keyring`）在本机安全加密保存。
 - **局域网 MAC 反查 IP**：路由器重启导致设备 IP 变化时，先查 ARP 缓存，未命中再扫描局域网。MAC 地址随服务器一同保存。
 
 <p align="center">
@@ -43,7 +44,7 @@ NexTerm 在同一个工作区管理本机终端、WSL、SSH 服务器和 Android
 
 ### 2. 多端点交互终端
 
-基于 `xterm.js`、`ssh2` 与 Windows ConPTY（`@lydell/node-pty`）构建的统一终端工作区。
+基于 `xterm.js`、`russh` 与 Windows ConPTY（`portable-pty`）构建的统一终端工作区。
 
 - **多选筛选条**：可在 PowerShell、WSL 与多台 SSH 服务器之间多选筛选标签页，被隐藏的标签页在后台保持运行。
 - **ADB 终端**。在「交互终端 → 新建标签」依次选择在线设备和工作路径。预设按设备序列号保留，断连后可在原标签重新打开 Shell。
@@ -90,63 +91,54 @@ NexTerm 在同一个工作区管理本机终端、WSL、SSH 服务器和 Android
 
 ### 环境要求
 
-- Windows 10 / 11（x64）
-- Node.js 22.12+（22.x 系列）或 Node.js 24 LTS
-- npm 10 或更高版本
-
-终端依赖的 `@lydell/node-pty` 自带 Windows x64 预编译二进制，无需安装 Visual Studio C++ Build Tools。
+- Windows 10 / 11（x64），已安装 Microsoft Edge WebView2
+- Node.js 22+ 与 npm 10+
+- Rust 1.77.2+（`rustup`）与 Visual Studio C++ Build Tools（MSVC）
 
 ### 运行、测试与打包
 
 ```powershell
-# 安装依赖
+# 安装前端依赖
 npm install
 
-# 启动开发环境
+# 启动 Tauri 2 开发环境
 npm run dev
 
-# 类型检查并构建生产版本
+# 类型检查、构建前端、打包 Tauri 2 桌面应用并归档最终产物至 release/
+# （例如 release/NexTerm-1.0.2-portable.exe）
 npm run build
 
-# 运行测试
-npx vitest run
+# 运行前端单元测试
+npm test
 
-# 打包 Windows x64 便携版可执行文件（产物位于 dist/）
-npm run build:win
+# 运行 Rust 后端单元测试
+cargo test --manifest-path src/tauri/Cargo.toml
 ```
-
-> [!NOTE]
-> **npm 12+**：`package.json` 已通过 `allowScripts` 批准 `electron` 与 `esbuild` 的安装脚本。若运行 `npm run dev` 仍提示 `Error: Electron uninstall`，请执行 `npm install-scripts approve electron esbuild`，再执行 `npm rebuild electron esbuild`。
-
-> [!TIP]
-> **下载 Electron 较慢（如国内网络）**：在项目根目录自行新建本地 `.npmrc`（已被 `.gitignore` 忽略），写入：
-> ```ini
-> electron_mirror=https://npmmirror.com/mirrors/electron/
-> electron_builder_binaries_mirror=https://npmmirror.com/mirrors/electron-builder-binaries/
-> ```
 
 ## 目录结构
 
 ```text
 .
-├── assets/screenshots/       # README 配图
+├── .cargo/config.toml        # 将 Cargo 编译中间产物统一输出至 build/cargo/
+├── assets/                   # 应用图标（ICON.png）与 README 配图
+├── config/                   # Vite、Vitest 与 TypeScript 配置文件
+├── scripts/                  # Tauri 启动与发布产物归档脚本
 ├── src/
-│   ├── main/                 # Electron 主进程与 IPC 注册
-│   │   └── services/         # SSH 会话、同步引擎、终端、MAC 反查、配置存储
-│   ├── preload/              # 类型安全的 contextBridge 接口
-│   ├── renderer/             # React 19 + Tailwind CSS v4 界面与双语 i18n
-│   └── shared/               # 共享类型、路径安全校验、CWD 与快捷命令工具
-├── tests/                    # Vitest 测试
-├── electron.vite.config.ts   # electron-vite 构建配置
-└── package.json              # 脚本、依赖与 electron-builder 打包配置
+│   ├── renderer/             # React 19 + Tailwind CSS v4 界面、双语 i18n 与 Tauri API 桥接
+│   ├── shared/               # 共享类型、路径安全校验、CWD 与快捷命令工具
+│   └── tauri/                # Rust 后端、Tauri 2 命令、数据模型、服务与应用图标
+├── tests/                    # Vitest 前端测试
+├── build/                    # （已忽略）编译中间产物（build/web/、build/cargo/）
+├── release/                  # （已忽略）最终发布产物（NexTerm-<版本号>-portable.exe）
+└── package.json              # 脚本与前端依赖
 ```
 
 ## 技术栈
 
-- [Electron](https://www.electronjs.org/)：桌面运行时
+- [Tauri 2](https://v2.tauri.app/) 与 [Rust](https://www.rust-lang.org/)：桌面运行时与原生后端
 - [React](https://react.dev/)、[TypeScript](https://www.typescriptlang.org/) 与 [Tailwind CSS](https://tailwindcss.com/)：桌面界面
-- [xterm.js](https://xtermjs.org/)、[ssh2](https://github.com/mscdex/ssh2) 与 [node-pty](https://github.com/lydell/node-pty)：终端与 SSH/SFTP
-- [electron-vite](https://electron-vite.org/) 与 [Vitest](https://vitest.dev/)：构建与测试
+- [xterm.js](https://xtermjs.org/)、[russh](https://github.com/Eugeny/russh) / `russh-sftp` 与 [portable-pty](https://crates.io/crates/portable-pty)：终端与 SSH/SFTP
+- [Vite](https://vite.dev/)、[Vitest](https://vitest.dev/) 与 Cargo：构建与测试
 
 ## 许可证
 

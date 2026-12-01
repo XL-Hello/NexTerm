@@ -1,79 +1,41 @@
 {
   "name": "nexterm",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "NexTerm Workbench — multi-endpoint SSH & terminal desktop workbench for developers",
-  "main": "./out/main/index.js",
   "author": "",
   "private": true,
   "license": "MIT",
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "npm run typecheck && electron-vite build",
-    "preview": "electron-vite preview",
-    "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
-    "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
-    "typecheck": "npm run typecheck:node && npm run typecheck:web",
-    "build:win": "npm run build && electron-builder --win"
-  },
-  "build": {
-    "appId": "com.nexterm.workbench",
-    "productName": "NexTerm",
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "out/**/*",
-      "package.json"
-    ],
-    "asar": true,
-    "asarUnpack": [
-      "node_modules/@lydell/node-pty*/**"
-    ],
-    "compression": "normal",
-    "npmRebuild": false,
-    "win": {
-      "target": [
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "signAndEditExecutable": false
-    },
-    "portable": {
-      "artifactName": "${productName}-${version}-portable.${ext}"
-    }
+    "dev": "node scripts/run-tauri.mjs dev",
+    "dev:web": "vite --config config/vite.config.ts",
+    "build": "npm run typecheck && node scripts/run-tauri.mjs build && npm run collect:release",
+    "build:web": "vite build --config config/vite.config.ts",
+    "collect:release": "node scripts/collect-release.mjs",
+    "preview": "vite preview --config config/vite.config.ts",
+    "typecheck": "tsc --noEmit -p config/tsconfig.json",
+    "test": "vitest run --config config/vitest.config.ts",
+    "tauri": "node scripts/run-tauri.mjs"
   },
   "dependencies": {
-    "@lydell/node-pty": "^1.2.0-beta.18",
+    "@tauri-apps/api": "^2.4.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@tauri-apps/plugin-opener": "^2.2.6",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "lucide-react": "^0.475.0",
-    "ssh2": "^1.16.0"
+    "lucide-react": "^0.475.0"
   },
   "devDependencies": {
-    "@electron-toolkit/preload": "^3.0.1",
-    "@electron-toolkit/utils": "^4.0.0",
     "@tailwindcss/vite": "^4.0.9",
+    "@tauri-apps/cli": "^2.4.0",
     "@types/node": "^22.13.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
-    "@types/ssh2": "^1.15.2",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^34.2.0",
-    "electron-builder": "^25.1.8",
-    "electron-vite": "^3.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwindcss": "^4.0.9",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
     "vitest": "^5.1.2"
-  },
-  "allowScripts": {
-    "electron": true,
-    "esbuild": true
   }
 }

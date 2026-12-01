@@ -130,7 +130,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'settings.alwaysOnTop': '窗口置顶（Always on Top）',
   'settings.alwaysOnTopDesc': '联调设备查看日志时保持 NexTerm 窗口始终置顶。',
   'settings.configDir': '本地配置与凭据目录',
-  'settings.configDirDesc': '保存服务器配置、同步项、路径预设、快捷命令及 Windows DPAPI 加密密码。',
+  'settings.configDirDesc': '保存服务器配置、同步项、路径预设与快捷命令（密码保存在系统凭据库中）。',
   'settings.openFolder': '打开目录',
   'shortcuts.title': '快捷键速查表',
   'shortcuts.colKey': '快捷键',
@@ -183,7 +183,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'devices.deleteTitle': '确认删除服务器配置',
   'devices.deleteConfirmLead': '确定要删除服务器「{name}」',
   'devices.deleteConfirmNote':
-    '删除后将断开其活动连接，同时清除 Windows DPAPI 加密保存的密码、该服务器下的同步项、终端路径预设及服务器专属快捷命令（不会删除本地或远端实际文件）。',
+    '删除后将断开其活动连接，同时清除系统凭据库中保存的密码、该服务器下的同步项、终端路径预设及服务器专属快捷命令（不会删除本地或远端实际文件）。',
 
   // Server Modal
   'serverModal.addTitle': '新增服务器',
@@ -220,7 +220,7 @@ export const zhCN: Record<TranslationKey, string> = {
   'serverModal.passwordInputPlaceholder': '输入 SSH 登录密码',
   'serverModal.showPassword': '显示密码',
   'serverModal.hidePassword': '隐藏密码',
-  'serverModal.rememberPassword': '记住密码（Windows DPAPI 本机安全加密）',
+  'serverModal.rememberPassword': '记住密码（系统凭据库安全存储）',
   'serverModal.clearSavedPassword': '清除已存密码',
   'serverModal.willClearPassword': '保存后将清除已存密码',
   'serverModal.saveBtn': '保存配置',
