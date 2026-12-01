@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import type { ActiveView } from '../hooks/useWorkbench'
 import { useI18n } from '../i18n'
+import appIcon from '../assets/app-icon.png'
 
 type MenuKey = 'app' | 'view' | 'help'
 
@@ -182,14 +183,15 @@ export function TopBar({
         isMac ? 'pl-[76px] pr-2.5' : 'pl-2.5 pr-0'
       } bg-surface-base border-b border-stroke-default select-none`}
     >
-      {/* Left: Compact 18x18 App Icon + Global Menu Bar (no duplicate brand text per FR-06) */}
+      {/* Left: Compact App Icon + Global Menu Bar (no duplicate brand text per FR-06) */}
       <div className="app-no-drag flex items-center gap-0.5 min-w-0" ref={menuBarRef}>
-        <div
-          className="h-[18px] w-[18px] mr-1.5 rounded bg-accent flex items-center justify-center text-accent-fg shrink-0"
+        <img
+          src={appIcon}
+          alt="NexTerm"
           title="NexTerm Workbench"
-        >
-          <Terminal className="h-3 w-3" strokeWidth={2.25} />
-        </div>
+          draggable={false}
+          className="h-[20px] w-[20px] mr-1.5 rounded-[4px] shrink-0 select-none"
+        />
 
         {/* NexTerm Menu */}
         <div className="relative">

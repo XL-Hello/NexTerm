@@ -10,11 +10,11 @@ import {
   Moon,
   Settings,
   Sun,
-  Terminal,
   X
 } from 'lucide-react'
 import type { AdbSettings, AdbStatus, AppEnvInfo, AppLanguage, ThemeMode } from '@shared/types'
 import { useI18n } from '../i18n'
+import appIcon from '../assets/app-icon.png'
 
 function ModalShell({
   open,
@@ -121,9 +121,12 @@ export function AboutModal({
     >
       <div className="space-y-4">
         <div className="flex items-center gap-3.5">
-          <div className="h-12 w-12 rounded-lg bg-accent flex items-center justify-center text-accent-fg shadow-fluent-card shrink-0">
-            <Terminal className="h-6 w-6" strokeWidth={2} />
-          </div>
+          <img
+            src={appIcon}
+            alt="NexTerm"
+            draggable={false}
+            className="h-12 w-12 rounded-xl shadow-fluent-card shrink-0 select-none"
+          />
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-[16px] font-semibold text-fg-primary">NexTerm Workbench</h3>
