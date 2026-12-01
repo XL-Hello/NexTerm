@@ -8,12 +8,18 @@
   "scripts": {
     "dev": "node scripts/run-tauri.mjs dev",
     "dev:web": "vite --config config/vite.config.ts",
-    "build": "npm run typecheck && node scripts/run-tauri.mjs build && npm run collect:release",
+    "build": "node scripts/release.mjs --bundle",
     "build:web": "vite build --config config/vite.config.ts",
+    "release": "node scripts/release.mjs",
+    "release:sha256": "node scripts/collect-release.mjs --sha-only",
     "collect:release": "node scripts/collect-release.mjs",
+    "version:set": "node scripts/bump-version.mjs",
+    "icon:update": "node scripts/update-icon.mjs",
+    "clean": "node scripts/clean.mjs",
     "preview": "vite preview --config config/vite.config.ts",
     "typecheck": "tsc --noEmit -p config/tsconfig.json",
     "test": "vitest run --config config/vitest.config.ts",
+    "test:rust": "cargo test --manifest-path src/tauri/Cargo.toml",
     "tauri": "node scripts/run-tauri.mjs"
   },
   "dependencies": {

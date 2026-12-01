@@ -104,15 +104,28 @@ npm install
 # 启动 Tauri 2 开发环境
 npm run dev
 
-# 类型检查、构建前端、打包 Tauri 2 桌面应用并归档最终产物至 release/
+# 一键构建便携版、归档至 release/ 并自动生成 SHA256SUMS.txt
 # （例如 release/NexTerm-1.0.2-portable.exe）
+npm run release
+
+# 一键构建便携版 + 安装包（MSI / NSIS）并生成 SHA256SUMS.txt
 npm run build
 
-# 运行前端单元测试
-npm test
+# 仅计算并刷新 release/ 目录下已有产物的 SHA-256 校验值
+npm run release:sha256
 
-# 运行 Rust 后端单元测试
-cargo test --manifest-path src/tauri/Cargo.toml
+# 一键同步版本号（package.json、Cargo.toml/Cargo.lock、tauri.conf.json 与双语 README）
+npm run version:set -- 1.0.3
+
+# 从 assets/ICON.png 一键重新生成桌面端与界面内全套图标
+npm run icon:update
+
+# 运行前端 / Rust 后端单元测试
+npm test
+npm run test:rust
+
+# 清理 build/ 编译中间产物（追加 -- --all 同时清理 release/）
+npm run clean
 ```
 
 ## 目录结构

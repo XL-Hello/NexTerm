@@ -104,15 +104,28 @@ npm install
 # Start Tauri 2 in development mode
 npm run dev
 
-# Type-check, build frontend, bundle Tauri 2 desktop app, and collect outputs into release/
+# Build portable release binary, collect into release/, and generate SHA256SUMS.txt
 # (e.g. release/NexTerm-1.0.2-portable.exe)
+npm run release
+
+# Build release binary + installers (MSI / NSIS) and generate SHA256SUMS.txt
 npm run build
 
-# Run frontend unit tests
-npm test
+# Print and refresh SHA-256 checksums for existing files in release/
+npm run release:sha256
 
-# Run Rust backend unit tests
-cargo test --manifest-path src/tauri/Cargo.toml
+# Sync version across package.json, Cargo.toml/Cargo.lock, tauri.conf.json & READMEs
+npm run version:set -- 1.0.3
+
+# Regenerate desktop & UI icons from assets/ICON.png
+npm run icon:update
+
+# Run frontend / Rust unit tests
+npm test
+npm run test:rust
+
+# Clean build/ intermediates (add -- --all to also clean release/)
+npm run clean
 ```
 
 ## Project Structure
