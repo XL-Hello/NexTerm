@@ -1,8 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import '@xterm/xterm/css/xterm.css'
 import {
   CheckSquare,
   ChevronDown,
@@ -38,8 +35,7 @@ import {
   normalizeClipboardForPaste
 } from '@shared/quickCommandUtils'
 import { useI18n } from '../i18n'
-
-const TERMINAL_BG = '#1B1E24'
+import { WORKBENCH_TERMINAL_BG, XtermCanvas, type XtermCanvasActions } from './XtermCanvas'
 
 function getLocalShortBadge(serverId: string, fallbackName?: string): string {
   switch (serverId) {
@@ -66,11 +62,7 @@ function getWslShortBadge(serverId: string, fallbackName?: string): string {
 
 type ToastVariant = 'info' | 'success' | 'warning' | 'danger'
 
-interface XtermPaneActions {
-  clearSelection: () => void
-  selectAll: () => void
-  focus: () => void
-}
+type XtermPaneActions = Pick<XtermCanvasActions, 'clearSelection' | 'selectAll' | 'focus'>
 
 interface XtermPaneProps {
   tab: TerminalTabInfo
@@ -104,228 +96,35 @@ function XtermPane({
   onCanvasContextMenu,
   onNotify
 }: XtermPaneProps): React.JSX.Element {
-  const { t } = useI18n()
-  const containerRef = useRef<HTMLDivElement>(null)
-  const termRef = useRef<Terminal | null>(null)
-  const fitRef = useRef<FitAddon | null>(null)
-  const fontSizeRef = useRef(fontSize)
-  const onAdjustRef = useRef(onAdjustFontSize)
-  const onResetRef = useRef(onResetFontSize)
-  const onNotifyRef = useRef(onNotify)
-  const tRef = useRef(t)
-
-  fontSizeRef.current = fontSize
-  onAdjustRef.current = onAdjustFontSize
-  onResetRef.current = onResetFontSize
-  onNotifyRef.current = onNotify
-  tRef.current = t
-
-  // Mount xterm once per tab lifecycle (never unmount on tab/filter/view switch!)
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-
-    const term = new Terminal({
-      cursorBlink: true,
-      fontFamily: '"Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
-      fontSize: fontSizeRef.current,
-      lineHeight: 1.28,
-      scrollback: 5000,
-      theme: {
-        background: TERMINAL_BG,
-        foreground: '#E6EAF0',
-        cursor: '#60CDFF',
-        cursorAccent: TERMINAL_BG,
-        selectionBackground: 'rgba(96, 205, 255, 0.28)',
-        black: '#1B1E24',
-        red: '#F87171',
-        green: '#4ADE80',
-        yellow: '#FACC15',
-        blue: '#60A5FA',
-        magenta: '#C084FC',
-        cyan: '#22D3EE',
-        white: '#E6EAF0',
-        brightBlack: '#64748B',
-        brightRed: '#FCA5A5',
-        brightGreen: '#86EFAC',
-        brightYellow: '#FDE047',
-        brightBlue: '#93C5FD',
-        brightMagenta: '#D8B4FE',
-        brightCyan: '#67E8F9',
-        brightWhite: '#F8FAFC'
-      }
-    })
-
-    const fitAddon = new FitAddon()
-    term.loadAddon(fitAddon)
-    term.open(el)
-
-    termRef.current = term
-    fitRef.current = fitAddon
-
-    const safeFitAndResize = () => {
-      if (!el.offsetWidth || !el.offsetHeight) return
-      try {
-        fitAddon.fit()
-        void window.api.resizeTerminal(tab.id, term.cols, term.rows)
-      } catch {
-        // Ignore fit errors when hidden
-      }
-    }
-
-    // Intercept Ctrl+0, Ctrl+L, Ctrl+Shift+C, Ctrl+Shift+V inside xterm
-    term.attachCustomKeyEventHandler((ev) => {
-      if (ev.type === 'keydown' && ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
-        if (ev.key === '0') {
-          ev.preventDefault()
-          onResetRef.current()
-          return false
-        }
-        if (ev.key.toLowerCase() === 'l') {
-          ev.preventDefault()
-          term.clear()
-          return false
-        }
-      }
-      if (ev.type === 'keydown' && ev.ctrlKey && ev.shiftKey && !ev.altKey) {
-        if (ev.key.toLowerCase() === 'c') {
-          if (term.hasSelection()) {
-            ev.preventDefault()
-            const cleaned = cleanTerminalSelectionForCopy(term.getSelection())
-            void navigator.clipboard
-              .writeText(cleaned)
-              .then(() => {
-                term.clearSelection()
-                onNotifyRef.current(tRef.current('terminal.copiedSelection'), 'success')
-              })
-              .catch(() => {
-                onNotifyRef.current(tRef.current('terminal.clipboardEmpty'), 'warning')
-              })
-            return false
-          }
-          return true
-        }
-        if (ev.key.toLowerCase() === 'v') {
-          ev.preventDefault()
-          void navigator.clipboard
-            .readText()
-            .then((text) => {
-              const normalized = normalizeClipboardForPaste(text)
-              if (normalized) {
-                void window.api.writeTerminal(tab.id, normalized)
-              }
-            })
-            .catch(() => {
-              onNotifyRef.current(tRef.current('terminal.clipboardEmpty'), 'warning')
-            })
-          return false
-        }
-      }
-      return true
-    })
-
-    const inputDisposable = term.onData((data) => {
-      void window.api.writeTerminal(tab.id, data)
-    })
-
-    const unsubOutput = subscribeOutput(tab.id, (data) => {
-      term.write(data)
-    })
-
-    const unsubClear = registerClear(tab.id, () => {
-      term.clear()
-    })
-
-    const unsubPaneActions = registerPaneActions(tab.id, {
-      clearSelection: () => term.clearSelection(),
-      selectAll: () => term.selectAll(),
-      focus: () => term.focus()
-    })
-
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return
-      e.preventDefault()
-      onAdjustRef.current(e.deltaY < 0 ? 1 : -1)
-    }
-    el.addEventListener('wheel', onWheel, { passive: false })
-
-    const resizeObserver = new ResizeObserver(() => {
-      safeFitAndResize()
-    })
-    resizeObserver.observe(el)
-
-    requestAnimationFrame(() => {
-      safeFitAndResize()
-    })
-
+  const subscribe = useCallback(
+    (write: (data: string) => void) => subscribeOutput(tab.id, write),
+    [tab.id, subscribeOutput]
+  )
+  const registerActions = useCallback((actions: XtermCanvasActions) => {
+    const unregisterClear = registerClear(tab.id, actions.clear)
+    const unregisterActions = registerPaneActions(tab.id, actions)
     return () => {
-      resizeObserver.disconnect()
-      el.removeEventListener('wheel', onWheel)
-      unsubOutput()
-      unsubClear()
-      unsubPaneActions()
-      inputDisposable.dispose()
-      term.dispose()
-      termRef.current = null
-      fitRef.current = null
+      unregisterClear()
+      unregisterActions()
     }
-  }, [tab.id, subscribeOutput, registerClear, registerPaneActions])
-
-  // Update font size smoothly
-  useEffect(() => {
-    const term = termRef.current
-    const fitAddon = fitRef.current
-    const el = containerRef.current
-    if (!term || !fitAddon || !el) return
-    term.options.fontSize = fontSize
-    if (visible && el.offsetWidth && el.offsetHeight) {
-      requestAnimationFrame(() => {
-        try {
-          fitAddon.fit()
-          void window.api.resizeTerminal(tab.id, term.cols, term.rows)
-        } catch {
-          // ignore
-        }
-      })
-    }
-  }, [fontSize, visible, tab.id])
-
-  // Fit and focus when tab becomes visible
-  useEffect(() => {
-    if (!visible) return
-    const term = termRef.current
-    const fitAddon = fitRef.current
-    const el = containerRef.current
-    if (!term || !fitAddon || !el) return
-    const raf = requestAnimationFrame(() => {
-      if (el.offsetWidth && el.offsetHeight) {
-        try {
-          fitAddon.fit()
-          void window.api.resizeTerminal(tab.id, term.cols, term.rows)
-          if (!dimmed) {
-            term.focus()
-          }
-        } catch {
-          // ignore
-        }
-      }
-    })
-    return () => cancelAnimationFrame(raf)
-  }, [visible, dimmed, tab.id])
+  }, [tab.id, registerClear, registerPaneActions])
 
   return (
-    <div
-      ref={containerRef}
-      onContextMenu={(e) => {
-        e.preventDefault()
-        e.stopPropagation()
-        const rawSelection = termRef.current?.hasSelection() ? termRef.current.getSelection() : ''
-        onCanvasContextMenu(tab, e.clientX, e.clientY, rawSelection)
-      }}
-      className={`xterm-container h-full w-full transition-opacity ${
-        visible ? 'block' : 'hidden'
-      } ${dimmed ? 'opacity-60' : 'opacity-100'}`}
-      style={{ backgroundColor: TERMINAL_BG }}
+    <XtermCanvas
+      theme="workbench"
+      visible={visible}
+      autoFocus
+      dimmed={dimmed}
+      fontSize={fontSize}
+      clearOnCtrlL
+      onData={(data) => { void window.api.writeTerminal(tab.id, data) }}
+      onResize={(cols, rows) => { void window.api.resizeTerminal(tab.id, cols, rows) }}
+      subscribeOutput={subscribe}
+      registerActions={registerActions}
+      onAdjustFontSize={onAdjustFontSize}
+      onResetFontSize={onResetFontSize}
+      onContextMenu={(x, y, selection) => onCanvasContextMenu(tab, x, y, selection)}
+      onNotify={onNotify}
     />
   )
 }
@@ -880,7 +679,7 @@ export function TerminalView({
         {/* Layer 3: Terminal Canvas (#1B1E24 charcoal) */}
         <div
           className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
-          style={{ backgroundColor: TERMINAL_BG }}
+          style={{ backgroundColor: WORKBENCH_TERMINAL_BG }}
         >
           {/* Per-tab Disconnect Notice Strip (ONLY for the active tab's own server) */}
           {isActiveTabDisconnected && activeTab && (

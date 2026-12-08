@@ -80,16 +80,140 @@ pub struct SaveServerInput {
     pub backup_host: Option<String>,
     #[serde(default)]
     pub mac_address: Option<String>,
+    #[serde(default = "default_ssh_port")]
     pub port: u16,
+    #[serde(default = "default_server_timeout_sec")]
     pub timeout_sec: u32,
     pub username: String,
     #[serde(default)]
     pub private_key_path: Option<String>,
+    #[serde(default = "default_remember_password")]
     pub remember_password: bool,
     #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
     pub clear_saved_password: Option<bool>,
+}
+
+pub(crate) fn default_ssh_port() -> u16 {
+    22
+}
+
+pub(crate) fn default_server_timeout_sec() -> u32 {
+    3
+}
+
+fn default_remember_password() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigPathInfo {
+    pub effective_path: String,
+    pub default_path: String,
+    pub is_custom: bool,
+    pub exists: bool,
+    #[serde(default)]
+    pub saved_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHostEntry {
+    pub block_index: usize,
+    pub file_version: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+    pub is_managed_compatible: bool,
+    pub raw_line_start: usize,
+    pub raw_line_end: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSshConfigEntryInput {
+    pub original_host: Option<String>,
+    pub block_index: Option<usize>,
+    pub expected_path: Option<String>,
+    pub expected_file_version: Option<String>,
+    pub host: String,
+    pub host_name: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+    pub preserve_port: Option<bool>,
+    pub overwrite_existing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshConfigUpsertStatus {
+    Saved,
+    Conflict,
+    VersionChanged,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigUpsertResult {
+    pub status: SshConfigUpsertStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry: Option<SshConfigHostEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_entry: Option<SshConfigHostEntry>,
+    pub effective_path: String,
+    pub file_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSshSessionMode {
+    SavedHost,
+    AdhocForm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSshSessionStartInput {
+    pub mode: LocalSshSessionMode,
+    pub host: Option<String>,
+    pub host_name: Option<String>,
+    pub user: Option<String>,
+    pub identity_file: Option<String>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSshSessionInfo {
+    pub session_id: String,
+    pub command_display: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSshDataEvent {
+    pub session_id: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSshExitedEvent {
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -605,6 +729,10 @@ pub struct AppConfigData {
     pub adb: Option<AdbSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builtin_env_visibility: Option<HashMap<String, bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_config_path: Option<String>,
+    #[serde(default)]
+    pub ssh_config_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -711,4 +839,76 @@ pub struct TerminalDataPayload {
 pub struct TerminalTabClosedPayload {
     pub tab_id: String,
     pub server_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FileBrowserTarget {
+    #[serde(rename_all = "camelCase")]
+    Ssh { server_id: String },
+    #[serde(rename_all = "camelCase")]
+    Adb { serial: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBrowserEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    pub permissions: String,
+    pub is_hidden: bool,
+    pub is_symlink: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBrowserListResult {
+    pub resolved_path: String,
+    pub entries: Vec<FileBrowserEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBrowserTextFile {
+    pub path: String,
+    pub content: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileBrowserTransferDirection {
+    Upload,
+    Download,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileBrowserTransferStatus {
+    Running,
+    Done,
+    Error,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileBrowserTransferItem {
+    pub id: String,
+    pub direction: FileBrowserTransferDirection,
+    pub target_kind: String, // "ssh" | "adb"
+    pub target_label: String,
+    pub name: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub transferred_bytes: u64,
+    pub total_bytes: u64,
+    pub progress: u8,
+    pub status: FileBrowserTransferStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: i64,
 }

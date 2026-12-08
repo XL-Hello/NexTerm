@@ -1,18 +1,23 @@
 use crate::models::{
     ActionResult, AdbSettings, AdbStatus, AppConfigData, AppEnvInfo, AppLanguage, BuiltinEnvInfo,
-    CreateTerminalTabInput, DeleteQuickCommandGroupMode, DeleteQuickCommandGroupResult, LogEntry,
-    MacLookupResult, PickLocalPathOptions, QuickCommandExportResult, QuickCommandGroup,
-    QuickCommandImportOptions, QuickCommandImportPreview, QuickCommandImportPreviewGroup,
-    QuickCommandImportResultWithData, QuickCommandItem, QuickCommandScope,
-    SaveQuickCommandGroupInput, SaveQuickCommandItemInput, SaveServerInput, SaveSyncItemInput,
-    SaveTerminalPresetInput, ServerProfile, ServerRuntimeStatus, SyncItem, SyncTaskRuntime,
-    TerminalPreset, TerminalTabInfo, ThemeMode,
+    CreateTerminalTabInput, DeleteQuickCommandGroupMode, DeleteQuickCommandGroupResult,
+    FileBrowserListResult, FileBrowserTarget, FileBrowserTextFile, FileBrowserTransferItem,
+    LocalSshSessionInfo, LocalSshSessionMode, LocalSshSessionStartInput, LogEntry, MacLookupResult,
+    PickLocalPathOptions, QuickCommandExportResult, QuickCommandGroup, QuickCommandImportOptions,
+    QuickCommandImportPreview, QuickCommandImportPreviewGroup, QuickCommandImportResultWithData,
+    QuickCommandItem, QuickCommandScope, SaveQuickCommandGroupInput, SaveQuickCommandItemInput,
+    SaveServerInput, SaveSshConfigEntryInput, SaveSyncItemInput, SaveTerminalPresetInput,
+    ServerProfile, ServerRuntimeStatus, SshConfigHostEntry, SshConfigPathInfo,
+    SshConfigUpsertResult, SyncItem, SyncTaskRuntime, TerminalPreset, TerminalTabInfo, ThemeMode,
 };
 use crate::services::adb_service::AdbService;
 use crate::services::builtin_env_service::BuiltinEnvService;
-use crate::services::config_store::ConfigStore;
+use crate::services::config_store::{ConfigStore, SshConfigPaths};
+use crate::services::file_browser_service::FileBrowserService;
+use crate::services::local_ssh_session_service::LocalSshSessionService;
 use crate::services::mac_lookup_service::MacLookupService;
 use crate::services::quick_commands::validate_quick_commands_export_file;
+use crate::services::ssh_config_service::SshConfigService;
 use crate::services::ssh_session_manager::SshSessionManager;
 use crate::services::sync_engine::SyncEngine;
 use crate::services::terminal_manager::TerminalManager;
@@ -31,6 +36,9 @@ pub struct AppState {
     pub sync_engine: Arc<SyncEngine>,
     pub terminal_manager: Arc<TerminalManager>,
     pub mac_lookup_service: Arc<MacLookupService>,
+    pub ssh_config_service: Arc<SshConfigService>,
+    pub local_ssh_session_service: Arc<LocalSshSessionService>,
+    pub file_browser_service: Arc<FileBrowserService>,
 }
 
 fn file_path_to_string(fp: FilePath) -> Option<String> {
@@ -172,18 +180,179 @@ pub fn app_open_config_dir(app: AppHandle, state: State<'_, AppState>) -> Action
 }
 
 #[tauri::command]
-pub fn app_quit(app: AppHandle, state: State<'_, AppState>) {
+pub async fn app_quit(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.local_ssh_session_service.close_all().await;
     state.adb_service.dispose();
     state.mac_lookup_service.dispose();
     state.terminal_manager.dispose_all();
     state.sync_engine.dispose_all();
     state.ssh_manager.dispose_all();
     app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn config_detect_default_private_key(state: State<'_, AppState>) -> Option<String> {
     state.config_store.detect_default_private_key()
+}
+
+#[tauri::command]
+pub fn ssh_config_get_path(state: State<'_, AppState>) -> Result<SshConfigPathInfo, String> {
+    let (custom, saved_paths) = state.config_store.get_ssh_config_paths();
+    state
+        .ssh_config_service
+        .resolve_paths(custom.as_deref(), saved_paths)
+}
+
+#[tauri::command]
+pub async fn ssh_config_set_path(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<SshConfigPathInfo, String> {
+    update_ssh_config_paths(&state, move |store| store.set_ssh_config_path(path)).await
+}
+
+#[tauri::command]
+pub async fn ssh_config_add_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ActionResult<SshConfigPathInfo>, String> {
+    Ok(match update_ssh_config_paths(&state, move |store| store.add_ssh_config_path(path)).await {
+        Ok(info) => ActionResult::ok(info),
+        Err(error) => ActionResult::err(error),
+    })
+}
+
+#[tauri::command]
+pub async fn ssh_config_remove_path(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ActionResult<SshConfigPathInfo>, String> {
+    Ok(match update_ssh_config_paths(&state, move |store| store.remove_ssh_config_path(&path)).await {
+        Ok(info) => ActionResult::ok(info),
+        Err(error) => ActionResult::err(error),
+    })
+}
+
+async fn update_ssh_config_paths(
+    state: &AppState,
+    update: impl FnOnce(&ConfigStore) -> Result<SshConfigPaths, String> + Send + 'static,
+) -> Result<SshConfigPathInfo, String> {
+    let service = Arc::clone(&state.ssh_config_service);
+    let store = Arc::clone(&state.config_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (custom, saved_paths) = update(&store)?;
+        service.resolve_paths(custom.as_deref(), saved_paths)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn ssh_config_list_entries(
+    state: State<'_, AppState>,
+) -> Result<Vec<SshConfigHostEntry>, String> {
+    let path = ssh_config_get_path(state.clone())?;
+    state
+        .ssh_config_service
+        .list_entries(Path::new(&path.effective_path))
+}
+
+#[tauri::command]
+pub async fn ssh_config_upsert_entry(
+    state: State<'_, AppState>,
+    input: SaveSshConfigEntryInput,
+) -> Result<SshConfigUpsertResult, String> {
+    let service = Arc::clone(&state.ssh_config_service);
+    let store = Arc::clone(&state.config_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.with_ssh_config_path(|custom| {
+            let path = service.resolve_path(custom)?;
+            service.upsert_entry(Path::new(&path.effective_path), input)
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_config_delete_entry(
+    state: State<'_, AppState>,
+    host: String,
+    block_index: Option<usize>,
+    expected_file_version: Option<String>,
+) -> Result<(), String> {
+    let service = Arc::clone(&state.ssh_config_service);
+    let store = Arc::clone(&state.config_store);
+    tauri::async_runtime::spawn_blocking(move || {
+        store.with_ssh_config_path(|custom| {
+            let path = service.resolve_path(custom)?;
+            service.delete_entry(
+                Path::new(&path.effective_path),
+                &host,
+                block_index,
+                expected_file_version.as_deref(),
+            )
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn ssh_config_import_servers(
+    state: State<'_, AppState>,
+    inputs: Vec<SaveServerInput>,
+) -> Result<Vec<ServerProfile>, String> {
+    state.config_store.import_servers_from_ssh_config(inputs)
+}
+
+#[tauri::command]
+pub async fn local_ssh_start_session(
+    app: AppHandle,
+    input: LocalSshSessionStartInput,
+) -> Result<LocalSshSessionInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let config = match input.mode {
+            LocalSshSessionMode::SavedHost => Some(ssh_config_get_path(state.clone())?),
+            LocalSshSessionMode::AdhocForm => None,
+        };
+        let path = config.as_ref().map(|info| Path::new(&info.effective_path));
+        state.local_ssh_session_service.start_session(path, input)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn local_ssh_write(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    state.local_ssh_session_service.write(&session_id, data).await
+}
+
+#[tauri::command]
+pub async fn local_ssh_resize(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state
+        .local_ssh_session_service
+        .resize(&session_id, cols, rows)
+        .await
+}
+
+#[tauri::command]
+pub async fn local_ssh_close_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.local_ssh_session_service.close_session(&session_id).await
 }
 
 #[tauri::command]
@@ -662,4 +831,212 @@ pub fn quick_cmd_import_from_file(
         &options.map_server_scope_to,
     );
     ActionResult::ok(data)
+}
+
+#[tauri::command]
+pub async fn file_browser_resolve_home(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+) -> Result<ActionResult<String>, String> {
+    Ok(match state.file_browser_service.resolve_home(&target).await {
+        Ok(p) => ActionResult::ok(p),
+        Err(e) => ActionResult::err(e),
+    })
+}
+
+#[tauri::command]
+pub async fn file_browser_list_dir(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    path: String,
+) -> Result<ActionResult<FileBrowserListResult>, String> {
+    Ok(
+        match state.file_browser_service.list_dir(&target, &path).await {
+            Ok(res) => ActionResult::ok(res),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_create_dir(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    parent_path: String,
+    name: String,
+) -> Result<ActionResult, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .create_dir(&target, &parent_path, &name)
+            .await
+        {
+            Ok(()) => ActionResult::ok_empty(),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_create_file(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    parent_path: String,
+    name: String,
+) -> Result<ActionResult, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .create_file(&target, &parent_path, &name)
+            .await
+        {
+            Ok(()) => ActionResult::ok_empty(),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_rename(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    path: String,
+    new_name: String,
+) -> Result<ActionResult, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .rename(&target, &path, &new_name)
+            .await
+        {
+            Ok(()) => ActionResult::ok_empty(),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_delete(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    paths: Vec<String>,
+) -> Result<ActionResult, String> {
+    Ok(
+        match state.file_browser_service.delete(&target, &paths).await {
+            Ok(()) => ActionResult::ok_empty(),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_paste(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    source_paths: Vec<String>,
+    dest_dir: String,
+    mode: String,
+) -> Result<ActionResult<usize>, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .paste(&target, &source_paths, &dest_dir, &mode)
+            .await
+        {
+            Ok(n) => ActionResult::ok(n),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_read_text(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    path: String,
+) -> Result<ActionResult<FileBrowserTextFile>, String> {
+    Ok(
+        match state.file_browser_service.read_text(&target, &path).await {
+            Ok(file) => ActionResult::ok(file),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_write_text(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    path: String,
+    content: String,
+) -> Result<ActionResult, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .write_text(&target, &path, &content)
+            .await
+        {
+            Ok(()) => ActionResult::ok_empty(),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_upload(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    local_paths: Vec<String>,
+    remote_dir: String,
+) -> Result<ActionResult<Vec<FileBrowserTransferItem>>, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .upload(target, local_paths, remote_dir)
+            .await
+        {
+            Ok(items) => ActionResult::ok(items),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub async fn file_browser_download(
+    state: State<'_, AppState>,
+    target: FileBrowserTarget,
+    remote_paths: Vec<String>,
+    local_dir: String,
+) -> Result<ActionResult<Vec<FileBrowserTransferItem>>, String> {
+    Ok(
+        match state
+            .file_browser_service
+            .download(target, remote_paths, local_dir)
+            .await
+        {
+            Ok(items) => ActionResult::ok(items),
+            Err(e) => ActionResult::err(e),
+        },
+    )
+}
+
+#[tauri::command]
+pub fn file_browser_cancel_transfer(
+    state: State<'_, AppState>,
+    transfer_id: String,
+) -> ActionResult {
+    match state.file_browser_service.cancel_transfer(&transfer_id) {
+        Ok(()) => ActionResult::ok_empty(),
+        Err(e) => ActionResult::err(e),
+    }
+}
+
+#[tauri::command]
+pub fn file_browser_get_transfers(state: State<'_, AppState>) -> Vec<FileBrowserTransferItem> {
+    state.file_browser_service.get_transfers()
+}
+
+#[tauri::command]
+pub fn file_browser_clear_finished_transfers(state: State<'_, AppState>) {
+    state.file_browser_service.clear_finished_transfers();
 }

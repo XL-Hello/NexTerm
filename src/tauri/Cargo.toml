@@ -1,6 +1,6 @@
 [package]
 name = "nexterm"
-version = "1.0.2"
+version = "1.0.3"
 description = "NexTerm Workbench — multi-endpoint SSH & terminal desktop workbench for developers"
 authors = ["NexTerm"]
 edition = "2021"

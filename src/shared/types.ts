@@ -33,6 +33,75 @@ export interface SaveServerInput {
   clearSavedPassword?: boolean
 }
 
+export interface SshConfigPathInfo {
+  effectivePath: string
+  defaultPath: string
+  isCustom: boolean
+  exists: boolean
+  savedPaths: string[]
+}
+
+export interface SshConfigHostEntry {
+  blockIndex: number
+  fileVersion: string
+  host: string
+  hostName?: string
+  user?: string
+  port?: number
+  identityFile?: string
+  isManagedCompatible: boolean
+  rawLineStart: number
+  rawLineEnd: number
+}
+
+export interface SaveSshConfigEntryInput {
+  originalHost?: string
+  blockIndex?: number
+  expectedPath?: string
+  expectedFileVersion?: string
+  host: string
+  hostName?: string
+  user?: string
+  port?: number
+  identityFile?: string
+  preservePort?: boolean
+  overwriteExisting?: boolean
+}
+
+export interface SshConfigUpsertResult {
+  status: 'saved' | 'conflict' | 'version_changed'
+  entry?: SshConfigHostEntry
+  existingEntry?: SshConfigHostEntry
+  effectivePath: string
+  fileVersion: string
+}
+
+export interface LocalSshSessionStartInput {
+  mode: 'saved_host' | 'adhoc_form'
+  host?: string
+  hostName?: string
+  user?: string
+  identityFile?: string
+  cols?: number
+  rows?: number
+}
+
+export interface LocalSshSessionInfo {
+  sessionId: string
+  commandDisplay: string
+}
+
+export interface LocalSshDataEvent {
+  sessionId: string
+  data: string
+}
+
+export interface LocalSshExitedEvent {
+  sessionId: string
+  exitCode?: number
+  error?: string
+}
+
 export interface ServerConnectAttemptError {
   host: string
   role: 'primary' | 'backup'
@@ -214,6 +283,8 @@ export interface AppConfigData {
   defaultTerminalFontSize?: number
   adb?: AdbSettings
   builtinEnvVisibility?: Record<string, boolean>
+  sshConfigPath?: string
+  sshConfigPaths?: string[]
 }
 
 export type QuickCommandScope = 'global' | 'server'
@@ -349,6 +420,51 @@ export interface MacLookupProgress {
   total?: number
 }
 
+export type FileBrowserTarget =
+  | { kind: 'ssh'; serverId: string }
+  | { kind: 'adb'; serial: string }
+
+export interface FileBrowserEntry {
+  name: string
+  path: string
+  isDir: boolean
+  size: number
+  mtime: number
+  permissions: string
+  isHidden: boolean
+  isSymlink: boolean
+}
+
+export interface FileBrowserListResult {
+  resolvedPath: string
+  entries: FileBrowserEntry[]
+}
+
+export interface FileBrowserTextFile {
+  path: string
+  content: string
+  size: number
+}
+
+export type FileBrowserTransferDirection = 'upload' | 'download'
+export type FileBrowserTransferStatus = 'running' | 'done' | 'error' | 'cancelled'
+
+export interface FileBrowserTransferItem {
+  id: string
+  direction: FileBrowserTransferDirection
+  targetKind: 'ssh' | 'adb'
+  targetLabel: string
+  name: string
+  localPath: string
+  remotePath: string
+  transferredBytes: number
+  totalBytes: number
+  progress: number
+  status: FileBrowserTransferStatus
+  error?: string
+  createdAt: number
+}
+
 export interface NexTermApi {
   getAdbStatus: () => Promise<AdbStatus>
   setAdbSettings: (settings: AdbSettings) => Promise<AdbStatus>
@@ -372,6 +488,20 @@ export interface NexTermApi {
   openLocalFolder: (localPath: string) => Promise<ActionResult>
 
   saveServer: (input: SaveServerInput) => Promise<ActionResult<ServerProfile>>
+  getSshConfigPath: () => Promise<SshConfigPathInfo>
+  setSshConfigPath: (path?: string | null) => Promise<SshConfigPathInfo>
+  addSshConfigPath: (path: string) => Promise<ActionResult<SshConfigPathInfo>>
+  removeSshConfigPath: (path: string) => Promise<ActionResult<SshConfigPathInfo>>
+  listSshConfigEntries: () => Promise<SshConfigHostEntry[]>
+  upsertSshConfigEntry: (input: SaveSshConfigEntryInput) => Promise<SshConfigUpsertResult>
+  deleteSshConfigEntry: (host: string, blockIndex?: number, expectedFileVersion?: string) => Promise<void>
+  importServersFromSshConfig: (
+    inputs: (Pick<SaveServerInput, 'primaryHost' | 'username'> & Partial<SaveServerInput>)[]
+  ) => Promise<ServerProfile[]>
+  startLocalSshSession: (input: LocalSshSessionStartInput) => Promise<LocalSshSessionInfo>
+  writeLocalSsh: (sessionId: string, data: string) => Promise<void>
+  resizeLocalSsh: (sessionId: string, cols: number, rows: number) => Promise<void>
+  closeLocalSshSession: (sessionId: string) => Promise<void>
   deleteServer: (serverId: string) => Promise<ActionResult>
   getServerStatuses: () => Promise<Record<string, ServerRuntimeStatus>>
   connectServer: (serverId: string, oneTimePassword?: string) => Promise<ServerRuntimeStatus>
@@ -440,4 +570,57 @@ export interface NexTermApi {
   onTerminalTabChanged: (cb: (tab: TerminalTabInfo) => void) => () => void
   onTerminalTabClosed: (cb: (payload: { tabId: string; serverId: string }) => void) => () => void
   onMacLookupProgress: (cb: (progress: MacLookupProgress) => void) => () => void
+  onLocalSshData: (cb: (payload: LocalSshDataEvent) => void) => Promise<() => void>
+  onLocalSshExited: (cb: (payload: LocalSshExitedEvent) => void) => Promise<() => void>
+
+  fbResolveHome: (target: FileBrowserTarget) => Promise<ActionResult<string>>
+  fbListDir: (
+    target: FileBrowserTarget,
+    path: string
+  ) => Promise<ActionResult<FileBrowserListResult>>
+  fbCreateDir: (
+    target: FileBrowserTarget,
+    parentPath: string,
+    name: string
+  ) => Promise<ActionResult>
+  fbCreateFile: (
+    target: FileBrowserTarget,
+    parentPath: string,
+    name: string
+  ) => Promise<ActionResult>
+  fbRename: (
+    target: FileBrowserTarget,
+    path: string,
+    newName: string
+  ) => Promise<ActionResult>
+  fbDelete: (target: FileBrowserTarget, paths: string[]) => Promise<ActionResult>
+  fbPaste: (
+    target: FileBrowserTarget,
+    sourcePaths: string[],
+    destDir: string,
+    mode: 'copy' | 'cut'
+  ) => Promise<ActionResult<number>>
+  fbReadText: (
+    target: FileBrowserTarget,
+    path: string
+  ) => Promise<ActionResult<FileBrowserTextFile>>
+  fbWriteText: (
+    target: FileBrowserTarget,
+    path: string,
+    content: string
+  ) => Promise<ActionResult>
+  fbUpload: (
+    target: FileBrowserTarget,
+    localPaths: string[],
+    remoteDir: string
+  ) => Promise<ActionResult<FileBrowserTransferItem[]>>
+  fbDownload: (
+    target: FileBrowserTarget,
+    remotePaths: string[],
+    localDir: string
+  ) => Promise<ActionResult<FileBrowserTransferItem[]>>
+  fbCancelTransfer: (transferId: string) => Promise<ActionResult>
+  fbGetTransfers: () => Promise<FileBrowserTransferItem[]>
+  fbClearFinishedTransfers: () => Promise<void>
+  onFbTransferChanged: (cb: (item: FileBrowserTransferItem) => void) => () => void
 }

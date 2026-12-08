@@ -6,7 +6,10 @@ use commands::AppState;
 use services::adb_service::{AdbEvent, AdbService};
 use services::builtin_env_service::BuiltinEnvService;
 use services::config_store::{resolve_data_dir, ConfigStore, KeyringSecretStore};
+use services::file_browser_service::FileBrowserService;
+use services::local_ssh_session_service::{LocalSshEvent, LocalSshSessionService};
 use services::mac_lookup_service::MacLookupService;
+use services::ssh_config_service::SshConfigService;
 use services::ssh_session_manager::{SshEvent, SshSessionManager};
 use services::sync_engine::{SyncEngine, SyncEvent};
 use services::terminal_manager::{TerminalEvent, TerminalManager};
@@ -34,6 +37,12 @@ pub fn run() {
         Arc::clone(&adb_service),
     );
     let mac_lookup_service = MacLookupService::new();
+    let (local_ssh_session_service, mut local_ssh_rx) = LocalSshSessionService::new();
+    let file_browser_service = FileBrowserService::new(
+        Arc::clone(&config_store),
+        Arc::clone(&ssh_manager),
+        Arc::clone(&adb_service),
+    );
 
     let state = AppState {
         config_store: Arc::clone(&config_store),
@@ -43,6 +52,9 @@ pub fn run() {
         sync_engine: Arc::clone(&sync_engine),
         terminal_manager: Arc::clone(&terminal_manager),
         mac_lookup_service: Arc::clone(&mac_lookup_service),
+        ssh_config_service: Arc::new(SshConfigService::default()),
+        local_ssh_session_service: Arc::new(local_ssh_session_service),
+        file_browser_service: Arc::clone(&file_browser_service),
     };
 
     tauri::Builder::default()
@@ -102,6 +114,33 @@ pub fn run() {
                 }
             });
 
+            // Forward local SSH events
+            let h_local_ssh = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(event) = local_ssh_rx.recv().await {
+                    // Keep one event in flight to the UI thread so bursts stay in the bounded queue.
+                    let (delivered, delivery) = tokio::sync::oneshot::channel();
+                    let app = h_local_ssh.clone();
+                    if h_local_ssh
+                        .run_on_main_thread(move || {
+                            match event {
+                                LocalSshEvent::Data(payload) => {
+                                    let _ = app.emit("event:localSshData", payload);
+                                }
+                                LocalSshEvent::Exited(payload) => {
+                                    let _ = app.emit("event:localSshExited", payload);
+                                }
+                            }
+                            let _ = delivered.send(());
+                        })
+                        .is_err()
+                        || delivery.await.is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+
             // Forward ADB events
             let h_adb = handle.clone();
             let mut adb_rx = adb_service.subscribe();
@@ -119,6 +158,15 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(progress) = mac_rx.recv().await {
                     let _ = h_mac.emit("event:macLookupProgress", progress);
+                }
+            });
+
+            // Forward File Browser transfer events
+            let h_fb = handle.clone();
+            let mut fb_rx = file_browser_service.subscribe();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(item) = fb_rx.recv().await {
+                    let _ = h_fb.emit("event:fbTransferChanged", item);
                 }
             });
 
@@ -143,13 +191,20 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { .. } = event {
-                let state = window.state::<AppState>();
-                state.adb_service.dispose();
-                state.mac_lookup_service.dispose();
-                state.terminal_manager.dispose_all();
-                state.sync_engine.dispose_all();
-                state.ssh_manager.dispose_all();
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let window = window.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = window.state::<AppState>();
+                    state.local_ssh_session_service.close_all().await;
+                    state.file_browser_service.cancel_all();
+                    state.adb_service.dispose();
+                    state.mac_lookup_service.dispose();
+                    state.terminal_manager.dispose_all();
+                    state.sync_engine.dispose_all();
+                    state.ssh_manager.dispose_all();
+                    let _ = window.destroy();
+                });
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -173,6 +228,18 @@ pub fn run() {
             commands::dialog_pick_local_path,
             commands::shell_open_local_folder,
             commands::server_save,
+            commands::ssh_config_get_path,
+            commands::ssh_config_set_path,
+            commands::ssh_config_add_path,
+            commands::ssh_config_remove_path,
+            commands::ssh_config_list_entries,
+            commands::ssh_config_upsert_entry,
+            commands::ssh_config_delete_entry,
+            commands::ssh_config_import_servers,
+            commands::local_ssh_start_session,
+            commands::local_ssh_write,
+            commands::local_ssh_resize,
+            commands::local_ssh_close_session,
             commands::server_delete,
             commands::server_get_statuses,
             commands::server_connect,
@@ -209,6 +276,20 @@ pub fn run() {
             commands::quick_cmd_export_to_file,
             commands::quick_cmd_pick_import_file,
             commands::quick_cmd_import_from_file,
+            commands::file_browser_resolve_home,
+            commands::file_browser_list_dir,
+            commands::file_browser_create_dir,
+            commands::file_browser_create_file,
+            commands::file_browser_rename,
+            commands::file_browser_delete,
+            commands::file_browser_paste,
+            commands::file_browser_read_text,
+            commands::file_browser_write_text,
+            commands::file_browser_upload,
+            commands::file_browser_download,
+            commands::file_browser_cancel_transfer,
+            commands::file_browser_get_transfers,
+            commands::file_browser_clear_finished_transfers,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NexTerm Tauri application");

@@ -6,6 +6,10 @@ import type {
   AppLanguage,
   CreateTerminalTabInput,
   DeleteQuickCommandGroupMode,
+  FileBrowserTarget,
+  FileBrowserTransferItem,
+  LocalSshDataEvent,
+  LocalSshExitedEvent,
   LogEntry,
   MacLookupProgress,
   NexTermApi,
@@ -74,6 +78,23 @@ export const tauriApi: NexTermApi = {
   openLocalFolder: (localPath: string) => invoke('shell_open_local_folder', { localPath }),
 
   saveServer: (input: SaveServerInput) => invoke('server_save', { input }),
+  getSshConfigPath: () => invoke('ssh_config_get_path'),
+  setSshConfigPath: (path) => invoke('ssh_config_set_path', { path: path ?? null }),
+  addSshConfigPath: (path) => invoke('ssh_config_add_path', { path }),
+  removeSshConfigPath: (path) => invoke('ssh_config_remove_path', { path }),
+  listSshConfigEntries: () => invoke('ssh_config_list_entries'),
+  upsertSshConfigEntry: (input) => invoke('ssh_config_upsert_entry', { input }),
+  deleteSshConfigEntry: (host, blockIndex, expectedFileVersion) =>
+    invoke('ssh_config_delete_entry', { host, blockIndex, expectedFileVersion }),
+  importServersFromSshConfig: (inputs) => invoke('ssh_config_import_servers', { inputs }),
+  startLocalSshSession: (input) => invoke('local_ssh_start_session', { input }),
+  writeLocalSsh: (sessionId, data) => invoke('local_ssh_write', { sessionId, data }),
+  resizeLocalSsh: (sessionId, cols, rows) => invoke('local_ssh_resize', { sessionId, cols, rows }),
+  closeLocalSshSession: (sessionId) => invoke('local_ssh_close_session', { sessionId }),
+  onLocalSshData: (cb) => listen<LocalSshDataEvent>('event:localSshData', ({ payload }) => cb(payload)),
+  onLocalSshExited: (cb) =>
+    listen<LocalSshExitedEvent>('event:localSshExited', ({ payload }) => cb(payload)),
+
   deleteServer: (serverId: string) => invoke('server_delete', { serverId }),
   getServerStatuses: () => invoke('server_get_statuses'),
   connectServer: (serverId: string, oneTimePassword?: string) =>
@@ -139,7 +160,39 @@ export const tauriApi: NexTermApi = {
   onTerminalTabClosed: (cb: (payload: { tabId: string; serverId: string }) => void) =>
     subscribe<{ tabId: string; serverId: string }>('event:terminalTabClosed', cb),
   onMacLookupProgress: (cb: (progress: MacLookupProgress) => void) =>
-    subscribe<MacLookupProgress>('event:macLookupProgress', cb)
+    subscribe<MacLookupProgress>('event:macLookupProgress', cb),
+
+  fbResolveHome: (target: FileBrowserTarget) => invoke('file_browser_resolve_home', { target }),
+  fbListDir: (target: FileBrowserTarget, path: string) =>
+    invoke('file_browser_list_dir', { target, path }),
+  fbCreateDir: (target: FileBrowserTarget, parentPath: string, name: string) =>
+    invoke('file_browser_create_dir', { target, parentPath, name }),
+  fbCreateFile: (target: FileBrowserTarget, parentPath: string, name: string) =>
+    invoke('file_browser_create_file', { target, parentPath, name }),
+  fbRename: (target: FileBrowserTarget, path: string, newName: string) =>
+    invoke('file_browser_rename', { target, path, newName }),
+  fbDelete: (target: FileBrowserTarget, paths: string[]) =>
+    invoke('file_browser_delete', { target, paths }),
+  fbPaste: (
+    target: FileBrowserTarget,
+    sourcePaths: string[],
+    destDir: string,
+    mode: 'copy' | 'cut'
+  ) => invoke('file_browser_paste', { target, sourcePaths, destDir, mode }),
+  fbReadText: (target: FileBrowserTarget, path: string) =>
+    invoke('file_browser_read_text', { target, path }),
+  fbWriteText: (target: FileBrowserTarget, path: string, content: string) =>
+    invoke('file_browser_write_text', { target, path, content }),
+  fbUpload: (target: FileBrowserTarget, localPaths: string[], remoteDir: string) =>
+    invoke('file_browser_upload', { target, localPaths, remoteDir }),
+  fbDownload: (target: FileBrowserTarget, remotePaths: string[], localDir: string) =>
+    invoke('file_browser_download', { target, remotePaths, localDir }),
+  fbCancelTransfer: (transferId: string) =>
+    invoke('file_browser_cancel_transfer', { transferId }),
+  fbGetTransfers: () => invoke('file_browser_get_transfers'),
+  fbClearFinishedTransfers: () => invoke('file_browser_clear_finished_transfers'),
+  onFbTransferChanged: (cb: (item: FileBrowserTransferItem) => void) =>
+    subscribe<FileBrowserTransferItem>('event:fbTransferChanged', cb)
 }
 
 export function installTauriBridge(): void {

@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Check,
   Copy,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
@@ -13,6 +14,7 @@ import {
   Radar,
   Search,
   Server,
+  Upload,
   X
 } from 'lucide-react'
 import type {
@@ -20,22 +22,32 @@ import type {
   MacLookupProgress,
   MacLookupResult,
   SaveServerInput,
+  SaveSshConfigEntryInput,
   ServerProfile
 } from '@shared/types'
 import { useI18n } from '../i18n'
+import { ConfirmDialog } from './ConfirmDialog'
+import { SshConfigImportModal } from './SshConfigImportModal'
+import { isConcreteSshHost, isSshDestination, parseSshPort, sshErrorMessage } from './sshConfigForm'
 
 interface ServerModalProps {
   open: boolean
   editingServer?: ServerProfile | null
+  servers: ServerProfile[]
   onClose: () => void
   onSave: (input: SaveServerInput) => Promise<ActionResult<ServerProfile>>
+  onImported: (servers: ServerProfile[]) => Promise<void>
+  onNotify: (message: string, variant: 'success') => void
 }
 
 export function ServerModal({
   open,
   editingServer,
+  servers,
   onClose,
-  onSave
+  onSave,
+  onImported,
+  onNotify
 }: ServerModalProps): React.JSX.Element | null {
   const { t } = useI18n()
   const [name, setName] = useState('')
@@ -51,7 +63,12 @@ export function ServerModal({
   const [rememberPassword, setRememberPassword] = useState(true)
   const [clearSavedPassword, setClearSavedPassword] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
+  const [conflict, setConflict] = useState<{ input: SaveSshConfigEntryInput; path: string; fileVersion: string } | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const errorRef = useRef<HTMLDivElement>(null)
+  const busy = saving || syncing
 
   // LAN MAC -> IP lookup state (v1.0.1 CHG-02)
   const [macLookupRunning, setMacLookupRunning] = useState(false)
@@ -114,16 +131,20 @@ export function ServerModal({
   }, [open])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || importOpen || conflict) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) {
+      if (e.key === 'Escape' && !busy) {
         e.stopPropagation()
         onClose()
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, saving, onClose])
+  }, [open, busy, conflict, importOpen, onClose])
+
+  useEffect(() => {
+    if (errorMsg && !conflict) errorRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [errorMsg, conflict])
 
   if (!open) return null
 
@@ -181,9 +202,10 @@ export function ServerModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (busy) return
     const trimmedHost = primaryHost.trim()
     const trimmedUser = username.trim()
-    const portNum = Number(port)
+    const portNum = parseSshPort(port)
     const timeoutNum = Number(timeoutSec)
 
     if (!trimmedHost) {
@@ -194,7 +216,7 @@ export function ServerModal({
       setErrorMsg(t('serverModal.errUsername'))
       return
     }
-    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    if (portNum === undefined) {
       setErrorMsg(t('serverModal.errPort'))
       return
     }
@@ -226,16 +248,60 @@ export function ServerModal({
       } else {
         setErrorMsg(res.error || t('toast.serverSaveFailed'))
       }
+    } catch (err) {
+      setErrorMsg(sshErrorMessage(err) || t('toast.serverSaveFailed'))
     } finally {
       setSaving(false)
     }
   }
 
-  return createPortal(
+  const syncConfig = async (input: SaveSshConfigEntryInput) => {
+    if (busy) return
+    setErrorMsg(null)
+    setSyncing(true)
+    try {
+      const result = await window.api.upsertSshConfigEntry({ ...input, preservePort: false })
+      if (result.status === 'conflict') {
+        setConflict({ input, path: result.effectivePath, fileVersion: result.fileVersion })
+        return
+      }
+      setConflict(null)
+      if (result.status === 'version_changed') {
+        setErrorMsg(t('sshSync.configChanged'))
+        return
+      }
+      onNotify(t('sshSync.success'), 'success')
+    } catch (err) {
+      setErrorMsg(t('sshSync.failed', { error: sshErrorMessage(err) }))
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleSync = () => {
+    const host = name.trim()
+    const hostName = primaryHost.trim()
+    const user = username.trim()
+    const portNum = parseSshPort(port)
+    if (!isConcreteSshHost(host)) {
+      setErrorMsg(t('serverModal.errHost'))
+    } else if (!isSshDestination(hostName)) {
+      setErrorMsg(t('serverModal.errPrimaryHost'))
+    } else if (!isSshDestination(user)) {
+      setErrorMsg(t('serverModal.errUsername'))
+    } else if (portNum === undefined) {
+      setErrorMsg(t('serverModal.errPort'))
+    } else {
+      void syncConfig({ host, hostName, user, port: portNum, identityFile: privateKeyPath.trim() || undefined })
+    }
+  }
+
+  const formDialog = createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-surface-overlay p-4"
+      inert={importOpen || !!conflict}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose()
+        if (e.target === e.currentTarget && !busy && !importOpen && !conflict) onClose()
       }}
     >
       <form
@@ -254,32 +320,41 @@ export function ServerModal({
               {editingServer ? t('serverModal.editTitle') : t('serverModal.addTitle')}
             </h2>
           </div>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary hover:bg-surface-subtle hover:text-fg-primary transition-colors"
-            aria-label={t('common.close')}
-          >
-            <X className="h-4 w-4" strokeWidth={1.75} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" disabled={busy} onClick={() => setImportOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-stroke-strong bg-surface-card px-2.5 text-[12.5px] font-medium text-fg-primary hover:bg-surface-card-hover disabled:opacity-50">
+              <Download className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.75} />
+              {t('sshSync.fromUser')}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-fg-secondary hover:bg-surface-subtle hover:text-fg-primary transition-colors"
+              aria-label={t('common.close')}
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-          {errorMsg && (
-            <div className="px-3 py-2 rounded-md border border-status-danger-border bg-status-danger-bg text-[12.5px] text-status-danger-fg">
+          {errorMsg && !conflict && (
+            <div ref={errorRef} role="alert" className="px-3 py-2 rounded-md border border-status-danger-border bg-status-danger-bg text-[12.5px] text-status-danger-fg">
               {errorMsg}
             </div>
           )}
 
           {/* Remark Name */}
           <div>
-            <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
-              {t('serverModal.remark')}{' '}
-              <span className="text-fg-muted font-normal">{t('serverModal.remarkHint')}</span>
-            </label>
+            <div className="mb-1 flex flex-wrap items-baseline gap-x-1 text-[12.5px]">
+              <label htmlFor="server-ssh-host" className="font-medium text-fg-primary">{t('serverModal.remark')}</label>
+              <span id="server-ssh-host-hint" className="text-fg-muted">{t('serverModal.remarkHint')}</span>
+            </div>
             <input
+              id="server-ssh-host"
+              aria-describedby="server-ssh-host-hint"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -291,10 +366,11 @@ export function ServerModal({
           {/* Primary + Backup Host */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
-                {t('serverModal.primaryHost')} <span className="text-status-danger-fg">*</span>
+              <label htmlFor="server-ssh-host-name" className="block text-[12.5px] font-medium text-fg-primary mb-1">
+                {t('serverModal.primaryHost')} <span aria-hidden="true" className="text-status-danger-fg">*</span>
               </label>
               <input
+                id="server-ssh-host-name"
                 type="text"
                 value={primaryHost}
                 onChange={(e) => setPrimaryHost(e.target.value)}
@@ -304,16 +380,21 @@ export function ServerModal({
               />
             </div>
             <div>
-              <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
+              <label htmlFor="server-ssh-sub-host-name" className="block text-[12.5px] font-medium text-fg-primary mb-1">
                 {t('serverModal.backupHost')}
               </label>
               <input
+                id="server-ssh-sub-host-name"
+                aria-describedby="server-ssh-sub-host-hint"
                 type="text"
                 value={backupHost}
                 onChange={(e) => setBackupHost(e.target.value)}
                 placeholder={t('serverModal.backupPlaceholder')}
                 className="w-full h-8 px-2.5 rounded-md border border-stroke-strong bg-surface-card font-mono-num text-[12.5px] text-fg-primary placeholder:text-fg-muted"
               />
+              <p id="server-ssh-sub-host-hint" className="mt-1 text-[11.5px] text-fg-secondary">
+                {t('serverModal.backupHint')}
+              </p>
             </div>
           </div>
 
@@ -445,10 +526,11 @@ export function ServerModal({
           {/* Username + Port + Timeout */}
           <div className="grid grid-cols-12 gap-3">
             <div className="col-span-6">
-              <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
-                {t('serverModal.username')} <span className="text-status-danger-fg">*</span>
+              <label htmlFor="server-ssh-user" className="block text-[12.5px] font-medium text-fg-primary mb-1">
+                {t('serverModal.username')} <span aria-hidden="true" className="text-status-danger-fg">*</span>
               </label>
               <input
+                id="server-ssh-user"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -458,10 +540,11 @@ export function ServerModal({
               />
             </div>
             <div className="col-span-3">
-              <label className="block text-[12.5px] font-medium text-fg-primary mb-1">
-                {t('serverModal.port')} <span className="text-status-danger-fg">*</span>
+              <label htmlFor="server-ssh-port" className="block text-[12.5px] font-medium text-fg-primary mb-1">
+                {t('serverModal.port')} <span aria-hidden="true" className="text-status-danger-fg">*</span>
               </label>
               <input
+                id="server-ssh-port"
                 type="number"
                 min={1}
                 max={65535}
@@ -493,13 +576,15 @@ export function ServerModal({
 
           {/* Private Key Path */}
           <div>
-            <label className="flex items-center gap-1.5 text-[12.5px] font-medium text-fg-primary mb-1">
+            <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-fg-primary mb-1">
               <KeyRound className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.75} />
-              {t('serverModal.privateKey')}{' '}
-              <span className="text-fg-muted font-normal">{t('serverModal.privateKeyHint')}</span>
-            </label>
+              <label htmlFor="server-ssh-identity-file">{t('serverModal.privateKey')}</label>
+              <span id="server-ssh-identity-hint" className="text-fg-muted font-normal">{t('serverModal.privateKeyHint')}</span>
+            </div>
             <div className="flex items-center gap-1.5">
               <input
+                id="server-ssh-identity-file"
+                aria-describedby="server-ssh-identity-hint"
                 type="text"
                 value={privateKeyPath}
                 onChange={(e) => setPrivateKeyPath(e.target.value)}
@@ -602,9 +687,14 @@ export function ServerModal({
 
         {/* Footer */}
         <div className="flex items-center justify-end gap-2 px-5 py-3 bg-surface-base border-t border-stroke-default shrink-0">
+          <button type="button" disabled={busy} onClick={handleSync}
+            className="mr-auto inline-flex h-8 items-center gap-1.5 rounded-md border border-stroke-strong bg-surface-card px-3 text-[13px] font-medium text-fg-primary hover:bg-surface-card-hover disabled:opacity-50">
+            <Upload className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.75} />
+            {t(syncing ? 'common.processing' : 'sshSync.toUser')}
+          </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={busy}
             onClick={onClose}
             className="h-8 px-3.5 rounded-md border border-stroke-strong bg-surface-card hover:bg-surface-card-hover text-[13px] font-medium text-fg-primary transition-colors"
           >
@@ -612,7 +702,7 @@ export function ServerModal({
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={busy}
             className="h-8 px-4 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium transition-colors disabled:opacity-50"
           >
             {saving ? t('common.saving') : t('serverModal.saveBtn')}
@@ -621,5 +711,40 @@ export function ServerModal({
       </form>
     </div>,
     document.body
+  )
+
+  return (
+    <>
+      {formDialog}
+      {importOpen && (
+        <SshConfigImportModal servers={servers} onClose={() => setImportOpen(false)}
+          onImported={async (imported) => {
+            await onImported(imported)
+            setImportOpen(false)
+            onClose()
+          }} />
+      )}
+      {conflict && (
+        <ConfirmDialog open busy={syncing} title={t('sshSync.overwriteTitle')}
+          confirmLabel={t('sshSync.overwrite')} variant="warning"
+          onConfirm={() => void syncConfig({
+            ...conflict.input,
+            overwriteExisting: true,
+            expectedPath: conflict.path,
+            expectedFileVersion: conflict.fileVersion
+          })}
+          onCancel={() => {
+            setConflict(null)
+            setErrorMsg(null)
+          }}>
+          <p className="break-words">
+            {t('sshSync.overwriteBody', { host: conflict.input.host, path: conflict.path })}
+          </p>
+          {errorMsg && (
+            <p role="alert" className="rounded-md border border-status-danger-border bg-status-danger-bg p-2 text-status-danger-fg">{errorMsg}</p>
+          )}
+        </ConfirmDialog>
+      )}
+    </>
   )
 }

@@ -1,5 +1,5 @@
 import {
-  FolderSync,
+  FolderOpen,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -106,7 +106,7 @@ export function Sidebar({
           )}
         </button>
 
-        {/* 3. File Sync */}
+        {/* 3. File Management (active dynamic badge only when tasks are running) */}
         <button
           type="button"
           onClick={() => onSelectView('sync')}
@@ -120,13 +120,15 @@ export function Sidebar({
           {activeView === 'sync' && (
             <span className="absolute left-0 top-2 bottom-2 w-[3px] rounded-full bg-accent" />
           )}
-          <FolderSync className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+          <FolderOpen className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
           {!collapsed && (
             <>
               <span className="flex-1 text-left truncate">{t('sidebar.sync')}</span>
-              <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded bg-surface-subtle text-fg-secondary">
-                {syncCount}
-              </span>
+              {syncCount > 0 && (
+                <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded bg-accent text-white font-semibold">
+                  {syncCount}
+                </span>
+              )}
             </>
           )}
         </button>

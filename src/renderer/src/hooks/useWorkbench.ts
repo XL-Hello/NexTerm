@@ -485,6 +485,22 @@ export function useWorkbench() {
   }, [servers, serverStatuses, allTerminalTabs.length, syncItems.length])
 
   // Server actions
+  const refreshServersAfterSshImport = useCallback(async (imported: ServerProfile[]) => {
+    try {
+      const config = await window.api.getConfig()
+      setServers(config.servers)
+    } catch (error) {
+      setServers((previous) => {
+        const existingIds = new Set(previous.map(({ id }) => id))
+        return [...previous, ...imported.filter(({ id }) => !existingIds.has(id))]
+      })
+      addToast(translate(languageRef.current, 'sshSync.refreshFailed', {
+        error: error instanceof Error ? error.message : String(error)
+      }), 'warning')
+    }
+    addToast(translate(languageRef.current, 'sshSync.imported', { count: imported.length }), 'success', 6000)
+  }, [addToast])
+
   const saveServer = useCallback(
     async (input: SaveServerInput): Promise<ActionResult<ServerProfile>> => {
       const res = await window.api.saveServer(input)
@@ -1208,6 +1224,7 @@ export function useWorkbench() {
     dismissToast,
 
     saveServer,
+    refreshServersAfterSshImport,
     deleteServer,
     connectServer,
     cancelConnect,

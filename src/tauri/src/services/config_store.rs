@@ -1,7 +1,7 @@
 use crate::models::{
-    AdbSettings, AppConfigData, AppLanguage, DeleteQuickCommandGroupMode,
-    DeleteQuickCommandGroupResult, QuickCommandEnvType, QuickCommandGroup,
-    QuickCommandImportResultWithData, QuickCommandItem, QuickCommandScope,
+    default_server_timeout_sec, default_ssh_port, AdbSettings, AppConfigData, AppLanguage,
+    DeleteQuickCommandGroupMode, DeleteQuickCommandGroupResult, QuickCommandEnvType,
+    QuickCommandGroup, QuickCommandImportResultWithData, QuickCommandItem, QuickCommandScope,
     QuickCommandsExportCommand, QuickCommandsExportFile, QuickCommandsExportGroup,
     SaveQuickCommandGroupInput, SaveQuickCommandItemInput, SaveServerInput, SaveSyncItemInput,
     SaveTerminalPresetInput, ServerProfile, SyncDirection, SyncEndpoints, SyncItem,
@@ -121,6 +121,8 @@ fn default_config() -> AppConfigData {
         default_terminal_font_size: Some(DEFAULT_TERMINAL_FONT_SIZE),
         adb: Some(AdbSettings::default()),
         builtin_env_visibility: Some(HashMap::new()),
+        ssh_config_path: None,
+        ssh_config_paths: Vec::new(),
     }
 }
 
@@ -138,6 +140,105 @@ fn ensure_default_group(config: &mut AppConfigData) {
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+fn trimmed_option(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn ssh_config_path_key(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir().map_or(path.clone(), |cwd| cwd.join(&path))
+        };
+        let mut normalized = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir if normalized.file_name().is_some() => {
+                    normalized.pop();
+                }
+                Component::ParentDir if normalized.has_root() => {}
+                _ => normalized.push(component),
+            }
+        }
+        let normalized = super::path_safety::normalize_path_for_compare(
+            &normalized.to_string_lossy(),
+            true,
+        );
+        if let Some(unc) = normalized.strip_prefix(r"\\?\unc\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(drive_path) = normalized.strip_prefix(r"\\?\") {
+            if drive_path.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(drive_path);
+            }
+        }
+        PathBuf::from(normalized)
+    }
+    #[cfg(not(windows))]
+    path
+}
+
+fn custom_ssh_config_path(path: Option<&str>, default_key: Option<&Path>) -> Option<String> {
+    trimmed_option(path).filter(|value| {
+        let key = ssh_config_path_key(super::expand_home_path(value));
+        Some(key.as_path()) != default_key
+    })
+}
+
+fn select_ssh_config_path(config: &mut AppConfigData, path: Option<String>) {
+    config.ssh_config_path = path.map(|path| {
+        let key = ssh_config_path_key(super::expand_home_path(&path));
+        if let Some(saved) = config
+            .ssh_config_paths
+            .iter()
+            .find(|saved| ssh_config_path_key(super::expand_home_path(saved)) == key)
+        {
+            return saved.clone();
+        }
+        config.ssh_config_paths.push(path.clone());
+        path
+    });
+}
+
+pub type SshConfigPaths = (Option<String>, Vec<String>);
+
+fn server_profile(input: &SaveServerInput, id: String) -> Result<ServerProfile, String> {
+    let primary_host = input.primary_host.trim();
+    let username = input.username.trim();
+    if primary_host.is_empty() {
+        return Err("主地址不能为空".to_string());
+    }
+    if username.is_empty() {
+        return Err("用户名不能为空".to_string());
+    }
+    Ok(ServerProfile {
+        id,
+        name: trimmed_option(input.name.as_deref()),
+        primary_host: primary_host.to_owned(),
+        backup_host: trimmed_option(input.backup_host.as_deref()),
+        mac_address: trimmed_option(input.mac_address.as_deref()),
+        port: if input.port == 0 {
+            default_ssh_port()
+        } else {
+            input.port
+        },
+        timeout_sec: input.timeout_sec.clamp(2, 120),
+        username: username.to_owned(),
+        private_key_path: trimmed_option(input.private_key_path.as_deref()),
+        remember_password: input.remember_password,
+        has_saved_password: Some(false),
+        last_connected_at: None,
+    })
 }
 
 pub struct ConfigStore {
@@ -167,6 +268,16 @@ impl ConfigStore {
         if loaded.builtin_env_visibility.is_none() {
             loaded.builtin_env_visibility = Some(HashMap::new());
         }
+        let default_key = super::default_ssh_config_path().map(ssh_config_path_key);
+        let mut seen = HashSet::new();
+        loaded.ssh_config_paths = loaded
+            .ssh_config_paths
+            .iter()
+            .filter_map(|path| custom_ssh_config_path(Some(path), default_key.as_deref()))
+            .filter(|path| seen.insert(ssh_config_path_key(super::expand_home_path(path))))
+            .collect();
+        let selected = custom_ssh_config_path(loaded.ssh_config_path.as_deref(), default_key.as_deref());
+        select_ssh_config_path(&mut loaded, selected);
 
         Self {
             base_dir,
@@ -179,15 +290,65 @@ impl ConfigStore {
         self.base_dir.clone()
     }
 
-    fn persist_locked(&self, cfg: &AppConfigData) {
-        let _ = fs::create_dir_all(&self.base_dir);
+    fn try_persist_locked(&self, cfg: &AppConfigData) -> Result<(), String> {
         let target = self.base_dir.join(CONFIG_FILENAME);
-        let tmp = self.base_dir.join(format!("{}.tmp", CONFIG_FILENAME));
-        if let Ok(json) = serde_json::to_string_pretty(cfg) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, &target);
-            }
+        let json = serde_json::to_vec_pretty(cfg).map_err(|error| error.to_string())?;
+        super::write_atomic(&target, &json)
+            .map_err(|error| format!("Could not save {}: {error}", target.display()))
+    }
+
+    fn persist_locked(&self, cfg: &AppConfigData) {
+        let _ = self.try_persist_locked(cfg);
+    }
+
+    pub fn get_ssh_config_paths(&self) -> SshConfigPaths {
+        let cfg = self.data.read().unwrap();
+        (cfg.ssh_config_path.clone(), cfg.ssh_config_paths.clone())
+    }
+
+    pub fn with_ssh_config_path<T>(&self, operation: impl FnOnce(Option<&str>) -> T) -> T {
+        let config = self.data.read().unwrap();
+        operation(config.ssh_config_path.as_deref())
+    }
+
+    pub fn set_ssh_config_path(&self, path: Option<String>) -> Result<SshConfigPaths, String> {
+        self.update_ssh_config_paths(|updated, default_key| {
+            let path = custom_ssh_config_path(path.as_deref(), Some(default_key));
+            select_ssh_config_path(updated, path);
+        })
+    }
+
+    pub fn add_ssh_config_path(&self, path: String) -> Result<SshConfigPaths, String> {
+        if path.trim().is_empty() {
+            return Err("SSH config path is empty".into());
         }
+        self.set_ssh_config_path(Some(path))
+    }
+
+    pub fn remove_ssh_config_path(&self, path: &str) -> Result<SshConfigPaths, String> {
+        let key = ssh_config_path_key(super::expand_home_path(path.trim()));
+        self.update_ssh_config_paths(|updated, _| {
+            let matches = |saved: &str| ssh_config_path_key(super::expand_home_path(saved)) == key;
+            updated.ssh_config_paths.retain(|saved| !matches(saved));
+            if updated.ssh_config_path.as_deref().is_some_and(matches) {
+                updated.ssh_config_path = None;
+            }
+        })
+    }
+
+    fn update_ssh_config_paths(
+        &self,
+        update: impl FnOnce(&mut AppConfigData, &Path),
+    ) -> Result<SshConfigPaths, String> {
+        let default_key = super::default_ssh_config_path()
+            .map(ssh_config_path_key)
+            .ok_or_else(|| "Could not locate the home directory".to_string())?;
+        let mut cfg = self.data.write().unwrap();
+        let mut updated = cfg.clone();
+        update(&mut updated, &default_key);
+        self.try_persist_locked(&updated)?;
+        *cfg = updated;
+        Ok((cfg.ssh_config_path.clone(), cfg.ssh_config_paths.clone()))
     }
 
     pub fn get_config(&self) -> AppConfigData {
@@ -276,76 +437,53 @@ impl ConfigStore {
     }
 
     pub fn save_server(&self, input: SaveServerInput) -> Result<ServerProfile, String> {
-        let primary_host = input.primary_host.trim().to_string();
-        let username = input.username.trim().to_string();
-        if primary_host.is_empty() {
-            return Err("主地址不能为空".to_string());
-        }
-        if username.is_empty() {
-            return Err("用户名不能为空".to_string());
-        }
-        let port = if input.port == 0 { 22 } else { input.port };
-        let timeout_sec = input.timeout_sec.clamp(2, 120);
-
-        let backup_host = input
-            .backup_host
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let mac_address = input
-            .mac_address
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let name = input
-            .name
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let private_key_path = input
-            .private_key_path
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-
-        let mut cfg = self.data.write().unwrap();
         let id = input
             .id
+            .as_ref()
             .filter(|s| !s.trim().is_empty())
+            .cloned()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        let existing_last_connected = cfg
-            .servers
-            .iter()
-            .find(|s| s.id == id)
-            .and_then(|s| s.last_connected_at);
+        let mut profile = server_profile(&input, id)?;
+        let id = &profile.id;
+        let mut cfg = self.data.write().unwrap();
 
         if input.clear_saved_password == Some(true) || !input.remember_password {
-            self.secrets.delete_password(&id);
+            self.secrets.delete_password(id);
         } else if let Some(pwd) = &input.password {
             if !pwd.is_empty() {
-                self.secrets.set_password(&id, pwd)?;
+                self.secrets.set_password(id, pwd)?;
             }
         }
-
-        let profile = ServerProfile {
-            id: id.clone(),
-            name,
-            primary_host,
-            backup_host,
-            mac_address,
-            port,
-            timeout_sec,
-            username,
-            private_key_path,
-            remember_password: input.remember_password,
-            has_saved_password: Some(self.secrets.has_password(&id)),
-            last_connected_at: existing_last_connected,
-        };
-
-        if let Some(slot) = cfg.servers.iter_mut().find(|s| s.id == id) {
+        profile.has_saved_password = Some(self.secrets.has_password(id));
+        if let Some(slot) = cfg.servers.iter_mut().find(|s| s.id == *id) {
+            profile.last_connected_at = slot.last_connected_at;
             *slot = profile.clone();
         } else {
             cfg.servers.push(profile.clone());
         }
         self.persist_locked(&cfg);
         Ok(profile)
+    }
+
+    pub fn import_servers_from_ssh_config(
+        &self,
+        inputs: Vec<SaveServerInput>,
+    ) -> Result<Vec<ServerProfile>, String> {
+        let mut profiles = Vec::with_capacity(inputs.len());
+        for mut input in inputs {
+            if input.timeout_sec == 0 {
+                input.timeout_sec = default_server_timeout_sec();
+            }
+            profiles.push(server_profile(&input, Uuid::new_v4().to_string())?);
+        }
+        if !profiles.is_empty() {
+            let mut cfg = self.data.write().unwrap();
+            let mut updated = cfg.clone();
+            updated.servers.extend(profiles.iter().cloned());
+            self.try_persist_locked(&updated)?;
+            *cfg = updated;
+        }
+        Ok(profiles)
     }
 
     pub fn delete_server(&self, server_id: &str) -> bool {
@@ -902,6 +1040,186 @@ pub fn resolve_data_dir() -> PathBuf {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn ssh_config_path_round_trips_and_loads_legacy_config() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILENAME);
+        let legacy = serde_json::json!({
+            "servers": [{
+                "id": "legacy",
+                "name": "Old server",
+                "primaryHost": "example.test",
+                "backupHost": "backup.test",
+                "username": "dev",
+                "port": 22,
+                "privateKeyPath": "~/.ssh/key",
+                "timeoutSec": 3,
+                "rememberPassword": true
+            }],
+            "theme": "dark",
+            "sshConfigPath": "  legacy config  "
+        });
+        fs::write(&path, legacy.to_string()).unwrap();
+        let reopen =
+            || ConfigStore::new(dir.path().to_path_buf(), Box::new(MemorySecretStore::new()));
+        let store = reopen();
+        assert_eq!(
+            store.get_ssh_config_paths(),
+            (Some("legacy config".into()), vec!["legacy config".into()])
+        );
+        let expected = vec!["legacy config".into(), "custom config".into()];
+        assert_eq!(
+            store.add_ssh_config_path("  custom config  ".into()).unwrap(),
+            (Some("custom config".into()), expected.clone())
+        );
+        let store = reopen();
+        assert_eq!(store.get_ssh_config_paths(), (Some("custom config".into()), expected.clone()));
+        assert_eq!(
+            store.set_ssh_config_path(Some(" \t ".into())).unwrap(),
+            (None, expected.clone())
+        );
+        assert_eq!(reopen().get_ssh_config_paths(), (None, expected));
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["servers"], legacy["servers"]);
+        assert_eq!(saved["theme"], legacy["theme"]);
+        assert!(saved.get("sshConfigPath").is_none());
+    }
+
+    #[test]
+    fn ssh_config_paths_switch_and_remove_without_deleting_files() {
+        let dir = tempdir().unwrap();
+        let reopen =
+            || ConfigStore::new(dir.path().to_path_buf(), Box::new(MemorySecretStore::new()));
+        let store = reopen();
+        let first_file = dir.path().join("config one");
+        let second_file = dir.path().join("config two");
+        fs::write(&first_file, "Host one\n").unwrap();
+        fs::write(&second_file, "Host two\n").unwrap();
+        let first = first_file.to_string_lossy().into_owned();
+        let second = second_file.to_string_lossy().into_owned();
+
+        store.add_ssh_config_path(first.clone()).unwrap();
+        store.set_ssh_config_path(Some(second.clone())).unwrap();
+        assert_eq!(
+            store.add_ssh_config_path(first.clone()).unwrap(),
+            (Some(first.clone()), vec![first.clone(), second.clone()])
+        );
+        assert_eq!(
+            store.set_ssh_config_path(None).unwrap(),
+            (None, vec![first.clone(), second.clone()])
+        );
+        store.set_ssh_config_path(Some(first.clone())).unwrap();
+        assert_eq!(
+            store.remove_ssh_config_path(&second).unwrap(),
+            (Some(first.clone()), vec![first.clone()])
+        );
+        assert_eq!(store.remove_ssh_config_path(&first).unwrap(), (None, vec![]));
+        assert_eq!(reopen().get_ssh_config_paths(), (None, vec![]));
+        assert_eq!(fs::read_to_string(first_file).unwrap(), "Host one\n");
+        assert_eq!(fs::read_to_string(second_file).unwrap(), "Host two\n");
+    }
+
+    #[test]
+    fn ssh_config_paths_exclude_default_from_loaded_and_added_paths() {
+        let dir = tempdir().unwrap();
+        let default = super::super::default_ssh_config_path().unwrap();
+        let input = serde_json::json!({
+            "sshConfigPath": "~/.ssh/config",
+            "sshConfigPaths": ["~/.ssh/config", default, "custom", "custom"]
+        });
+        fs::write(dir.path().join(CONFIG_FILENAME), input.to_string()).unwrap();
+        let store = ConfigStore::new(dir.path().to_path_buf(), Box::new(MemorySecretStore::new()));
+        assert_eq!(store.get_ssh_config_paths(), (None, vec!["custom".into()]));
+        store.set_ssh_config_path(Some("custom".into())).unwrap();
+        assert_eq!(
+            store.add_ssh_config_path(default.to_string_lossy().into_owned()).unwrap(),
+            (None, vec!["custom".into()])
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ssh_config_paths_deduplicate_windows_spellings_without_existing_files() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().to_path_buf(), Box::new(MemorySecretStore::new()));
+        let first = r"C:\Ssh\Custom Config".to_string();
+        store.add_ssh_config_path(first.clone()).unwrap();
+        for duplicate in ["c:/ssh/./custom config", r"C:\ssh\other\..\CUSTOM CONFIG", r"\\?\C:\ssh\custom config"] {
+            assert_eq!(
+                store.add_ssh_config_path(duplicate.into()).unwrap(),
+                (Some(first.clone()), vec![first.clone()])
+            );
+        }
+        assert_eq!(store.remove_ssh_config_path("c:/SSH/custom config").unwrap(), (None, vec![]));
+    }
+
+    #[test]
+    fn imports_new_profiles_using_defaults_and_persists_the_batch() {
+        let dir = tempdir().unwrap();
+        let reopen =
+            || ConfigStore::new(dir.path().to_path_buf(), Box::new(MemorySecretStore::new()));
+        let store = reopen();
+        let inputs = serde_json::from_value(serde_json::json!([
+            { "name": " Dev ", "primaryHost": " dev.example.test ", "username": " ops " },
+            {
+                "name": "Dev",
+                "primaryHost": "backup.test",
+                "username": "admin",
+                "port": 2222,
+                "timeoutSec": 6,
+                "rememberPassword": false,
+                "privateKeyPath": "~/my key"
+            }
+        ]))
+        .unwrap();
+        let imported = store.import_servers_from_ssh_config(inputs).unwrap();
+        assert_eq!(imported.len(), 2);
+        assert_ne!(imported[0].id, imported[1].id);
+        assert_eq!(imported[0].name, imported[1].name);
+        let store = reopen();
+        let first = store.get_server(&imported[0].id).unwrap();
+        assert_eq!(first.primary_host, "dev.example.test");
+        assert_eq!(first.username, "ops");
+        assert_eq!(first.port, 22);
+        assert_eq!(first.timeout_sec, 3);
+        assert!(first.remember_password);
+        let second = store.get_server(&imported[1].id).unwrap();
+        assert_eq!(second.port, 2222);
+        assert_eq!(second.timeout_sec, 6);
+        assert!(!second.remember_password);
+        assert_eq!(second.private_key_path.as_deref(), Some("~/my key"));
+    }
+
+    #[test]
+    fn invalid_import_and_persistence_errors_leave_config_unmodified() {
+        let dir = tempdir().unwrap();
+        let store = ConfigStore::new(dir.path().to_path_buf(), Box::new(MemorySecretStore::new()));
+        let valid = serde_json::from_value::<SaveServerInput>(serde_json::json!({
+            "primaryHost": "valid.test",
+            "username": "dev"
+        }))
+        .unwrap();
+        let mut invalid = valid.clone();
+        invalid.primary_host.clear();
+        assert!(store
+            .import_servers_from_ssh_config(vec![valid.clone(), invalid])
+            .is_err());
+        let path = dir.path().join(CONFIG_FILENAME);
+        assert!(!path.exists());
+        assert!(store.get_config().servers.is_empty());
+
+        fs::create_dir(&path).unwrap();
+        assert!(store
+            .set_ssh_config_path(Some("another config".into()))
+            .is_err());
+        assert!(store.import_servers_from_ssh_config(vec![valid]).is_err());
+        assert_eq!(store.get_ssh_config_paths(), (None, vec![]));
+        assert!(store.get_config().servers.is_empty());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn saves_and_reloads_server_with_secrets() {

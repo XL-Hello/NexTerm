@@ -36,6 +36,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { useI18n, type TranslationKey } from '../i18n'
 
 interface FileSyncViewProps {
+  embedded?: boolean
   adb: AdbStatus
   servers: ServerProfile[]
   serverStatuses: Record<string, ServerRuntimeStatus>
@@ -91,6 +92,7 @@ type PendingConfirm =
   | { type: 'delete'; item: SyncItem }
 
 export function FileSyncView({
+  embedded = false,
   adb,
   servers,
   serverStatuses,
@@ -213,9 +215,13 @@ export function FileSyncView({
   return (
     <div className="h-full flex flex-col min-h-0 bg-surface-base">
       {/* Header Toolbar */}
-      <div className="px-4 pt-3.5 pb-2.5 flex items-center justify-between gap-3 shrink-0 flex-wrap">
+      <div
+        className={`px-4 ${embedded ? 'pt-2.5 pb-2' : 'pt-3.5 pb-2.5'} flex items-center justify-between gap-3 shrink-0 flex-wrap`}
+      >
         <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="text-[16px] font-semibold text-fg-primary">{t('sync.title')}</h1>
+          {!embedded && (
+            <h1 className="text-[16px] font-semibold text-fg-primary">{t('sync.title')}</h1>
+          )}
           <span className="font-mono-num text-[12px] px-2 py-0.5 rounded bg-surface-subtle text-fg-secondary">
             {t('sync.count', { count: filteredSyncItems.length })}
           </span>

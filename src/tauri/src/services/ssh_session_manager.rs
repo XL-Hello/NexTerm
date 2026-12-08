@@ -8,7 +8,6 @@ use russh::client::{self, Handle};
 use russh::keys::key::PrivateKeyWithHashAlg;
 use russh::keys::load_secret_key;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -436,22 +435,20 @@ impl SshSessionManager {
         // 1) Try private key authentication first if configured
         let mut auth_errors: Vec<String> = Vec::new();
         if let Some(key_path) = &profile.private_key_path {
-            let trimmed = key_path.trim();
-            if !trimmed.is_empty() && Path::new(trimmed).is_file() {
-                match load_secret_key(trimmed, None) {
-                    Ok(key_pair) => {
-                        match PrivateKeyWithHashAlg::new(Arc::new(key_pair), None) {
-                            Ok(key_with_alg) => match handle
-                                .authenticate_publickey(&profile.username, key_with_alg)
-                                .await
-                            {
-                                Ok(true) => return Ok((handle, AuthMethodUsed::PrivateKey)),
-                                Ok(false) => auth_errors.push("私钥认证被服务器拒绝".to_string()),
-                                Err(e) => auth_errors.push(format!("私钥认证错误: {}", e)),
-                            },
-                            Err(e) => auth_errors.push(format!("私钥算法初始化失败: {}", e)),
-                        }
-                    }
+            let key_path = super::expand_home_path(key_path.trim());
+            if key_path.is_file() {
+                match load_secret_key(&key_path, None) {
+                    Ok(key_pair) => match PrivateKeyWithHashAlg::new(Arc::new(key_pair), None) {
+                        Ok(key_with_alg) => match handle
+                            .authenticate_publickey(&profile.username, key_with_alg)
+                            .await
+                        {
+                            Ok(true) => return Ok((handle, AuthMethodUsed::PrivateKey)),
+                            Ok(false) => auth_errors.push("私钥认证被服务器拒绝".to_string()),
+                            Err(e) => auth_errors.push(format!("私钥认证错误: {}", e)),
+                        },
+                        Err(e) => auth_errors.push(format!("私钥算法初始化失败: {}", e)),
+                    },
                     Err(e) => auth_errors.push(format!("无法加载私钥文件: {}", e)),
                 }
             }

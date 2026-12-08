@@ -40,6 +40,7 @@ interface DevicesViewProps {
   onConnectServer: (serverId: string) => void
   onCancelConnect: (serverId: string) => void
   onDisconnectServer: (serverId: string) => void
+  onManageLocalSsh: () => void
   onOpenAddServer: () => void
   onOpenEditServer: (server: ServerProfile) => void
   onRequestDeleteServer: (server: ServerProfile) => void
@@ -92,6 +93,7 @@ export function DevicesView({
   onConnectServer,
   onCancelConnect,
   onDisconnectServer,
+  onManageLocalSsh,
   onOpenAddServer,
   onOpenEditServer,
   onRequestDeleteServer,
@@ -335,11 +337,18 @@ export function DevicesView({
                   {filteredServers.length}
                 </span>
               </div>
-              <button type="button" onClick={onOpenAddServer}
-                className="h-8 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium inline-flex items-center gap-1.5">
-                <Plus className="h-4 w-4" strokeWidth={1.75} />
-                {t('devices.addSsh')}
-              </button>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button type="button" onClick={onManageLocalSsh}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-stroke-strong bg-surface-card px-3 text-[13px] font-medium text-fg-primary hover:bg-surface-card-hover">
+                  <FolderCog className="h-4 w-4 text-fg-secondary" strokeWidth={1.75} />
+                  {t('localSsh.manage')}
+                </button>
+                <button type="button" onClick={onOpenAddServer}
+                  className="h-8 px-3 rounded-md bg-accent hover:bg-accent-hover text-accent-fg text-[13px] font-medium inline-flex items-center gap-1.5">
+                  <Plus className="h-4 w-4" strokeWidth={1.75} />
+                  {t('devices.addSsh')}
+                </button>
+              </div>
             </div>
 
             {filteredServers.length === 0 ? (

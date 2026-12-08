@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="Release candidate" src="https://img.shields.io/badge/version-v1.0.2-0F7B0F">
+  <img alt="Release candidate" src="https://img.shields.io/badge/version-v1.0.3-0F7B0F">
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0067C0?logo=windows&logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.77%2B-DEA584?logo=rust&logoColor=black">
@@ -105,7 +105,7 @@ npm install
 npm run dev
 
 # Build portable release binary, collect into release/, and generate SHA256SUMS.txt
-# (e.g. release/NexTerm-1.0.2-portable.exe)
+# (e.g. release/NexTerm-1.0.3-portable.exe)
 npm run release
 
 # Build release binary + installers (MSI / NSIS) and generate SHA256SUMS.txt

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react'
 import { adbTargetId } from '@shared/terminalCwd'
-import type { AdbSettings, AdbStatus } from '@shared/types'
+import type { AdbSettings, AdbStatus, FileBrowserTransferItem } from '@shared/types'
 import type {
   QuickCommandGroup,
   QuickCommandImportPreview,
@@ -15,7 +15,7 @@ import { I18nProvider, translate } from './i18n'
 import { TopBar } from './components/TopBar'
 import { Sidebar } from './components/Sidebar'
 import { DevicesView } from './components/DevicesView'
-import { FileSyncView } from './components/FileSyncView'
+import { FileManagementView } from './components/FileManagementView'
 import { TerminalView } from './components/TerminalView'
 import { QuickCommandsPanel } from './components/QuickCommandsPanel'
 import { QuickCommandModal } from './components/QuickCommandModal'
@@ -23,6 +23,7 @@ import { QuickCommandGroupModal } from './components/QuickCommandGroupModal'
 import { QuickCommandExportModal } from './components/QuickCommandExportModal'
 import { QuickCommandImportModal } from './components/QuickCommandImportModal'
 import { ServerModal } from './components/ServerModal'
+import { LocalSshManagerModal } from './components/LocalSshManagerModal'
 import { SyncItemModal } from './components/SyncItemModal'
 import { TerminalPresetsModal, type PresetTarget } from './components/TerminalPresetsModal'
 import {
@@ -38,6 +39,7 @@ export default function App(): React.JSX.Element {
 
   // Device & Sync modal states
   const [serverModalOpen, setServerModalOpen] = useState(false)
+  const [localSshManagerOpen, setLocalSshManagerOpen] = useState(false)
   const [editingServer, setEditingServer] = useState<ServerProfile | null>(null)
   const [deletingServer, setDeletingServer] = useState<ServerProfile | null>(null)
   const [deletingServerBusy, setDeletingServerBusy] = useState(false)
@@ -73,6 +75,8 @@ export default function App(): React.JSX.Element {
   const [aboutModalOpen, setAboutModalOpen] = useState(false)
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
   const [adb, setAdb] = useState<AdbStatus>({ enabled: false, manualPath: '', devices: [], refreshing: false })
+  const [fbTransfers, setFbTransfers] = useState<FileBrowserTransferItem[]>([])
+  const [fbModalOpen, setFbModalOpen] = useState(false)
   useEffect(() => {
     let active = true
     let observed = false
@@ -84,7 +88,33 @@ export default function App(): React.JSX.Element {
     return () => { active = false; unsubscribe() }
   }, [])
   useEffect(() => {
-    if (wb.activeView === 'devices' && adb.executable) void window.api.refreshAdbDevices().catch(console.error)
+    let active = true
+    void window.api
+      .fbGetTransfers()
+      .then((list) => {
+        if (active) setFbTransfers(list)
+      })
+      .catch(console.error)
+    const unsubscribe = window.api.onFbTransferChanged((item) => {
+      setFbTransfers((prev) => {
+        const idx = prev.findIndex((x) => x.id === item.id)
+        if (idx >= 0) {
+          const next = [...prev]
+          next[idx] = item
+          return next
+        }
+        return [item, ...prev].slice(0, 200)
+      })
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
+  useEffect(() => {
+    if ((wb.activeView === 'devices' || wb.activeView === 'sync') && adb.executable) {
+      void window.api.refreshAdbDevices().catch(console.error)
+    }
   }, [wb.activeView, adb.executable])
 
   const saveAdbSettings = async (settings: AdbSettings) => {
@@ -98,6 +128,7 @@ export default function App(): React.JSX.Element {
 
   const anyModalOpen =
     serverModalOpen ||
+    localSshManagerOpen ||
     Boolean(deletingServer) ||
     syncModalOpen ||
     presetsModalOpen ||
@@ -108,7 +139,12 @@ export default function App(): React.JSX.Element {
     aboutModalOpen ||
     settingsModalOpen ||
     shortcutsModalOpen ||
-    changelogModalOpen
+    changelogModalOpen ||
+    fbModalOpen
+
+  const activeFileTaskCount =
+    wb.globalStats.activeTasks +
+    fbTransfers.filter((tr) => tr.status === 'running').length
 
   const presetTargets = useMemo<PresetTarget[]>(() => {
     const sshTargets: PresetTarget[] = wb.servers.map((s) => ({
@@ -311,7 +347,7 @@ export default function App(): React.JSX.Element {
             totalServers={wb.globalStats.totalServers}
             interruptedCount={wb.globalStats.interruptedCount}
             terminalTabCount={wb.globalStats.totalTerminalTabs}
-            syncCount={wb.globalStats.totalSyncItems}
+            syncCount={activeFileTaskCount}
             onSelectView={wb.setActiveView}
             onToggleCollapse={() => wb.setSidebarCollapsed((v) => !v)}
           />
@@ -332,6 +368,7 @@ export default function App(): React.JSX.Element {
               onConnectServer={(id) => void wb.connectServer(id)}
               onCancelConnect={(id) => void wb.cancelConnect(id)}
               onDisconnectServer={(id) => void wb.disconnectServer(id)}
+              onManageLocalSsh={() => setLocalSshManagerOpen(true)}
               onOpenAddServer={() => {
                 setEditingServer(null)
                 setServerModalOpen(true)
@@ -348,9 +385,10 @@ export default function App(): React.JSX.Element {
             />
           </div>
 
-          {/* 2. Global File Sync View */}
+          {/* 2. File Management View (File Browser + File Sync) */}
           <div className={wb.activeView === 'sync' ? 'h-full' : 'hidden h-full'}>
-            <FileSyncView
+            <FileManagementView
+              active={wb.activeView === 'sync'}
               adb={adb}
               servers={wb.servers}
               serverStatuses={wb.serverStatuses}
@@ -358,6 +396,7 @@ export default function App(): React.JSX.Element {
               syncRuntimes={wb.syncRuntimes}
               logs={wb.logs}
               logPanelOpen={wb.logPanelOpen}
+              transfers={fbTransfers}
               onToggleLogPanel={() => wb.setLogPanelOpen((v) => !v)}
               onOpenAddSync={(defaultServerId) => {
                 setEditingSyncItem(null)
@@ -378,6 +417,13 @@ export default function App(): React.JSX.Element {
               onOpenLocalFolder={wb.openLocalFolder}
               onClearLogs={wb.clearServerLogs}
               onConnectServer={(id) => void wb.connectServer(id)}
+              onToast={wb.addToast}
+              onCancelTransfer={(id) => void window.api.fbCancelTransfer(id)}
+              onClearFinishedTransfers={() => {
+                void window.api.fbClearFinishedTransfers()
+                setFbTransfers((prev) => prev.filter((tr) => tr.status === 'running'))
+              }}
+              onBrowserModalChange={setFbModalOpen}
             />
           </div>
 
@@ -471,9 +517,16 @@ export default function App(): React.JSX.Element {
       <ServerModal
         open={serverModalOpen}
         editingServer={editingServer}
+        servers={wb.servers}
         onClose={() => setServerModalOpen(false)}
         onSave={wb.saveServer}
+        onImported={wb.refreshServersAfterSshImport}
+        onNotify={wb.addToast}
       />
+      {localSshManagerOpen && (
+        <LocalSshManagerModal fontSize={wb.defaultTerminalFontSize}
+          onClose={() => setLocalSshManagerOpen(false)} onNotify={wb.addToast} />
+      )}
 
       {/* Add / Edit Sync Item Modal */}
       <SyncItemModal

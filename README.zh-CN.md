@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本" src="https://img.shields.io/badge/version-v1.0.2-0F7B0F">
+  <img alt="版本" src="https://img.shields.io/badge/version-v1.0.3-0F7B0F">
   <img alt="支持 Windows" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0067C0?logo=windows&logoColor=white">
   <img alt="Tauri 2" src="https://img.shields.io/badge/Tauri-2-FFC131?logo=tauri&logoColor=black">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-1.77%2B-DEA584?logo=rust&logoColor=black">
@@ -105,7 +105,7 @@ npm install
 npm run dev
 
 # 一键构建便携版、归档至 release/ 并自动生成 SHA256SUMS.txt
-# （例如 release/NexTerm-1.0.2-portable.exe）
+# （例如 release/NexTerm-1.0.3-portable.exe）
 npm run release
 
 # 一键构建便携版 + 安装包（MSI / NSIS）并生成 SHA256SUMS.txt
